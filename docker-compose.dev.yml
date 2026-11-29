@@ -1,0 +1,47 @@
+# docker-compose.dev.yml — development override (no rebuilds for .py edits)
+#
+#   Once (or after farm.proto / requirements.txt / Dockerfile changes):
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+#
+#   After editing any .py file:
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml restart worker-1
+#
+# Volumes below shadow /app in the image with the host checkout, so a restart
+# picks up new code. farm.proto is regenerated at BUILD time, so proto changes
+# still need a rebuild; pure .py edits do not.
+services:
+  manager:
+    volumes:
+      - .:/app
+
+  worker-1:
+    volumes:
+      - .:/app
+
+  worker-2:
+    volumes:
+      - .:/app
+
+  client:
+    volumes:
+      - .:/app
+
+  manager-1:
+    volumes:
+      - .:/app
+
+  manager-2:
+    volumes:
+      - .:/app
+
+  manager-3:
+    volumes:
+      - .:/app
+
+  ha-worker-1:
+    volumes:
+      - .:/app
+
+  ha-worker-2:
+    volumes:
+      - .:/app
