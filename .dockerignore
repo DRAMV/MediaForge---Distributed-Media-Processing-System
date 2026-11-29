@@ -22,6 +22,7 @@ results/
 
 # host-only files
 docker-compose.yml
+docker-compose.dev.yml
 *.md
 
 # virtualenvs if anyone makes one in the repo
@@ -31,3 +32,7 @@ venv/
 # editor noise
 .vscode/
 .idea/
+
+# macOS AppleDouble metadata sidecars (common on exFAT/FAT external volumes;
+# Docker cannot read their xattrs when it walks the build context)
+._*

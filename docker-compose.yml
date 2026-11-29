@@ -1,10 +1,16 @@
 # docker-compose.yml  (M2)
 # One shared image (see Dockerfile) -> manager + workers + a client tool.
 #
-#   Start the farm:   docker compose up --build
+#   Start the farm:   docker compose up --build   (first build, or code changed)
+#   Restart only:     docker compose up            (nothing changed — NO --build)
 #   Upload a video:   mkdir -p samples && cp /path/to/any_video.mp4 samples/video.mp4
 #   docker compose run --rm client python -m client.client samples/video.mp4 --manager manager:50051
 #   Stop everything:  docker compose down
+#
+#   Rapid .py iteration without rebuilds: use the dev override
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+#     docker compose -f docker-compose.yml -f docker-compose.dev.yml restart worker-1
+#   (farm.proto changes still need a rebuild: gen_proto.py runs at build time.)
 #
 # High availability (3 managers with leader election, 2 workers):
 #   Start:  docker compose up --build manager-1 manager-2 manager-3 ha-worker-1 ha-worker-2
@@ -16,12 +22,18 @@
 x-farm: &farm
   build: .
   image: mediaforge
+  # Persist Hugging Face models (whisper / moderation) across `down` + `up`,
+  # so the first subtitle/moderation job is the only one that downloads them.
+  volumes:
+    - hf-models:/root/.cache/huggingface
 
 x-ha-env: &ha-env
   FARM_ENABLE_ELECTION: "1"
   FARM_ENABLE_HEARTBEATS: "1"
   FARM_PEERS: manager-1:50051,manager-2:50051,manager-3:50051
   FARM_WORKERS: ha-worker-1:50052,ha-worker-2:50052
+  # first subtitle/moderation job loads a model; 30s default is too short
+  FARM_JOB_RESULT_TIMEOUT: "300"
 
 services:
   manager:
@@ -29,6 +41,7 @@ services:
     command: python -m scheduler.node
     environment:
       FARM_WORKERS: worker-1:50052,worker-2:50052
+      FARM_JOB_RESULT_TIMEOUT: "300"   # first subtitle/moderation job loads a model
     ports:
       - "50051:50051"
 
@@ -103,3 +116,6 @@ services:
     environment:
       FARM_WORKER_ID: ha-worker-2
       FARM_MANAGER_ADDRESS: manager-1:50051
+
+volumes:
+  hf-models:
