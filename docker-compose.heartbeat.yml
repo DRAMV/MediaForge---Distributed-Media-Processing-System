@@ -1,0 +1,7 @@
+services:
+  ha-worker-1:
+    environment:
+      FARM_ENABLE_HEARTBEATS: "1"
+  ha-worker-2:
+    environment:
+      FARM_ENABLE_HEARTBEATS: "1"
