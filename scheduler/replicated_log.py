@@ -22,10 +22,15 @@ class ReplicatedLog:
         return self.total_nodes // 2 + 1
 
     def last_index(self):
-        return len(self.entries)
+        with self._lock:
+            return len(self.entries)
 
     def term_at(self, index):
-        return self.entries[index - 1]["term"] if index >= 1 else 0
+        """Term of entry number `index`. 0 if there is no such entry."""
+        with self._lock:
+            if index < 1 or index > len(self.entries):
+                return 0
+            return self.entries[index - 1]["term"]
 
     # ---- leader side -----------------------------------------------------
     def append(self, term, command):

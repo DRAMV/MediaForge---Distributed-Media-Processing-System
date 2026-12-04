@@ -54,6 +54,14 @@ def test_log_needs_at_least_one_node():
         return
     raise AssertionError("expected ValueError")
 
+def test_term_at_outside_the_log_is_zero():
+    log = ReplicatedLog("m1", 3)
+    log.append(1, {"job": "a"})
+    assert log.term_at(0) == 0
+    assert log.term_at(5) == 0
+    assert log.term_at(1) == 1
+    print("PASS term_at outside the log")
+
 if __name__ == "__main__":
     test_commit_needs_majority()
     test_follower_copies_and_catches_up()
@@ -61,3 +69,4 @@ if __name__ == "__main__":
     test_heartbeat_does_not_cut_the_log()
     test_follower_commit_is_capped()
     test_log_needs_at_least_one_node()
+    test_term_at_outside_the_log_is_zero()
