@@ -53,6 +53,8 @@ class ReplicatedLog:
     def entries_from(self, index):
         """What to send a follower that already has entries 1..index-1."""
         with self._lock:
+            if index < 1:
+                index = 1
             return list(self.entries[index - 1:])
 
     def _advance_commit(self):

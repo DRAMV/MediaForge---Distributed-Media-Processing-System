@@ -61,6 +61,16 @@ def test_term_at_outside_the_log_is_zero():
     assert log.term_at(5) == 0
     assert log.term_at(1) == 1
     print("PASS term_at outside the log")
+    
+def test_entries_from_zero_or_negative_starts_at_the_beginning():
+    log = ReplicatedLog("m1", 3)
+    log.append(1, {"job": "a"})
+    log.append(1, {"job": "b"})
+    assert len(log.entries_from(0)) == 2
+    assert len(log.entries_from(-3)) == 2
+    assert len(log.entries_from(2)) == 1
+    assert log.entries_from(10) == []
+    print("PASS entries_from handles index below 1")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
@@ -70,3 +80,4 @@ if __name__ == "__main__":
     test_follower_commit_is_capped()
     test_log_needs_at_least_one_node()
     test_term_at_outside_the_log_is_zero()
+    test_entries_from_zero_or_negative_starts_at_the_beginning()
