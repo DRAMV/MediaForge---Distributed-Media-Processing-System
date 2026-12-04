@@ -60,3 +60,4 @@ if __name__ == "__main__":
     test_conflicting_entries_are_replaced()
     test_heartbeat_does_not_cut_the_log()
     test_follower_commit_is_capped()
+    test_log_needs_at_least_one_node()
