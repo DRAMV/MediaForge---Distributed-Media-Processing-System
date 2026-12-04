@@ -9,6 +9,8 @@ class ReplicatedLog:
     """
 
     def __init__(self, node_id, total_nodes):
+        if total_nodes < 1:
+            raise ValueError("total_nodes must be at least 1")
         self.node_id = node_id
         self.total_nodes = total_nodes
         self.entries = []          # [{"term": 1, "command": {...}}, ...]

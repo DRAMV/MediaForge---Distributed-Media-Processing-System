@@ -45,6 +45,14 @@ def test_follower_commit_is_capped():
     follower.commit_to(5)
     assert follower.commit_index == 1
     print("PASS commit capped at last entry")
+    
+def test_log_needs_at_least_one_node():
+    try:
+        ReplicatedLog("m1", 0)
+    except ValueError:
+        print("PASS zero nodes refused")
+        return
+    raise AssertionError("expected ValueError")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
