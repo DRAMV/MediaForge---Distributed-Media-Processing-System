@@ -118,11 +118,13 @@ class ElectionNode:
         print(f"[{self.node_id}] term={my_term} became CANDIDATE")
 
         last_index, last_term = self.log_info()
-        votes = 1  # my own vote
-        for peer in self.peers:
-            reply = self.transport.request_vote(
+        replies = self._ask_all_peers(
+            lambda peer: self.transport.request_vote(
                 peer, my_term, self.node_id, last_index, last_term
             )
+        )
+        votes = 1  # my own vote
+        for reply in replies:
             if reply is None:
                 continue
             peer_term, granted = reply

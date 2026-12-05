@@ -147,6 +147,14 @@ def test_heartbeats_go_out_to_all_peers_at_the_same_time():
     node._send_heartbeats()
     assert len(transport.answered) == 4
     print("PASS heartbeats are sent in parallel")
+    
+def test_vote_requests_go_out_to_all_peers_at_the_same_time():
+    transport = MeetingTransport(callers=4)
+    node = ElectionNode("m1", ["m2", "m3", "m4", "m5"], transport)
+    node.start_election()
+    assert len(transport.answered) == 4
+    assert node.state == LEADER
+    print("PASS vote requests are sent in parallel")
 
 if __name__ == "__main__":
     test_one_leader_elected()
@@ -154,4 +162,6 @@ if __name__ == "__main__":
     test_no_leader_without_majority()
     test_vote_refused_to_a_candidate_with_an_older_log()
     test_election_thread_survives_an_error()
+    test_vote_requests_go_out_to_all_peers_at_the_same_time()
     test_heartbeats_go_out_to_all_peers_at_the_same_time()
+    test_vote_requests_go_out_to_all_peers_at_the_same_time()
