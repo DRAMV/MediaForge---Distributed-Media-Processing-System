@@ -59,6 +59,7 @@ message ResultReport{
     string detail = 3;
     string worker_id = 4;
     int64 lamport = 5; // worker's clock at completion
+    int64 attempt = 6; // echoes Job.attempt — lets the manager reject results from old (zombie) attempts
 }
 
 message ReportAck {
