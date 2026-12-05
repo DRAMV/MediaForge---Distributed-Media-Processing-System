@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\nfarm.proto\x12\x04\x66\x61rm\"\x07\n\x05\x45mpty\"B\n\rUploadRequest\x12\x10\n\x08\x66ilename\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x11\n\ttask_type\x18\x03 \x01(\t\"_\n\x0bUploadReply\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\x12\x11\n\ttask_type\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\"j\n\x03Job\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x10\n\x08\x66ilename\x18\x02 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\x12\x11\n\ttask_type\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\x12\x0f\n\x07\x61ttempt\x18\x06 \x01(\x03\"N\n\x06JobAck\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x02 \x01(\x08\x12\x11\n\tworker_id\x18\x03 \x01(\t\x12\x0f\n\x07lamport\x18\x04 \x01(\x03\"`\n\x0cResultReport\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\x12\x11\n\tworker_id\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\"\x17\n\tReportAck\x12\n\n\x02ok\x18\x01 \x01(\x08\"6\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0f\n\x07lamport\x18\x02 \x01(\x03\"+\n\x0cHeartbeatAck\x12\n\n\x02ok\x18\x01 \x01(\x08\x12\x0f\n\x07lamport\x18\x02 \x01(\x03\"X\n\nWorkerInfo\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0f\n\x07\x61\x64\x64ress\x18\x02 \x01(\t\x12\r\n\x05state\x18\x03 \x01(\t\x12\x17\n\x0flast_seen_epoch\x18\x04 \x01(\x03\"/\n\nWorkerList\x12!\n\x07workers\x18\x01 \x03(\x0b\x32\x10.farm.WorkerInfo\"`\n\x0bVoteRequest\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x14\n\x0c\x63\x61ndidate_id\x18\x02 \x01(\t\x12\x16\n\x0elast_log_index\x18\x03 \x01(\x05\x12\x15\n\rlast_log_term\x18\x04 \x01(\x05\"/\n\tVoteReply\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x14\n\x0cvote_granted\x18\x02 \x01(\x08\"8\n\x08LogEntry\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\r\n\x05index\x18\x02 \x01(\x05\x12\x0f\n\x07\x63ommand\x18\x03 \x01(\x0c\"\x9e\x01\n\x14\x41ppendEntriesRequest\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x11\n\tleader_id\x18\x02 \x01(\t\x12\x16\n\x0eprev_log_index\x18\x03 \x01(\x05\x12\x15\n\rprev_log_term\x18\x04 \x01(\x05\x12\x1f\n\x07\x65ntries\x18\x05 \x03(\x0b\x32\x0e.farm.LogEntry\x12\x15\n\rleader_commit\x18\x06 \x01(\x05\"3\n\x12\x41ppendEntriesReply\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x0f\n\x07success\x18\x02 \x01(\x08\x32\xdc\x01\n\x07Manager\x12\x35\n\x0bUploadVideo\x12\x13.farm.UploadRequest\x1a\x11.farm.UploadReply\x12\x33\n\x0cReportResult\x12\x12.farm.ResultReport\x1a\x0f.farm.ReportAck\x12\x37\n\tHeartbeat\x12\x16.farm.HeartbeatRequest\x1a\x12.farm.HeartbeatAck\x12,\n\x0bListWorkers\x12\x0b.farm.Empty\x1a\x10.farm.WorkerList2.\n\x06Worker\x12$\n\tSubmitJob\x12\t.farm.Job\x1a\x0c.farm.JobAck2\x80\x01\n\x04Raft\x12\x31\n\x0bRequestVote\x12\x11.farm.VoteRequest\x1a\x0f.farm.VoteReply\x12\x45\n\rAppendEntries\x12\x1a.farm.AppendEntriesRequest\x1a\x18.farm.AppendEntriesReplyb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\nfarm.proto\x12\x04\x66\x61rm\"\x07\n\x05\x45mpty\"B\n\rUploadRequest\x12\x10\n\x08\x66ilename\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x11\n\ttask_type\x18\x03 \x01(\t\"_\n\x0bUploadReply\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\x12\x11\n\ttask_type\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\"j\n\x03Job\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x10\n\x08\x66ilename\x18\x02 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x03 \x01(\x0c\x12\x11\n\ttask_type\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\x12\x0f\n\x07\x61ttempt\x18\x06 \x01(\x03\"N\n\x06JobAck\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x02 \x01(\x08\x12\x11\n\tworker_id\x18\x03 \x01(\t\x12\x0f\n\x07lamport\x18\x04 \x01(\x03\"q\n\x0cResultReport\x12\x0e\n\x06job_id\x18\x01 \x01(\t\x12\x0c\n\x04\x64\x61ta\x18\x02 \x01(\x0c\x12\x0e\n\x06\x64\x65tail\x18\x03 \x01(\t\x12\x11\n\tworker_id\x18\x04 \x01(\t\x12\x0f\n\x07lamport\x18\x05 \x01(\x03\x12\x0f\n\x07\x61ttempt\x18\x06 \x01(\x03\"\x17\n\tReportAck\x12\n\n\x02ok\x18\x01 \x01(\x08\"6\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0f\n\x07lamport\x18\x02 \x01(\x03\"+\n\x0cHeartbeatAck\x12\n\n\x02ok\x18\x01 \x01(\x08\x12\x0f\n\x07lamport\x18\x02 \x01(\x03\"X\n\nWorkerInfo\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x0f\n\x07\x61\x64\x64ress\x18\x02 \x01(\t\x12\r\n\x05state\x18\x03 \x01(\t\x12\x17\n\x0flast_seen_epoch\x18\x04 \x01(\x03\"/\n\nWorkerList\x12!\n\x07workers\x18\x01 \x03(\x0b\x32\x10.farm.WorkerInfo\"`\n\x0bVoteRequest\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x14\n\x0c\x63\x61ndidate_id\x18\x02 \x01(\t\x12\x16\n\x0elast_log_index\x18\x03 \x01(\x05\x12\x15\n\rlast_log_term\x18\x04 \x01(\x05\"/\n\tVoteReply\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x14\n\x0cvote_granted\x18\x02 \x01(\x08\"8\n\x08LogEntry\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\r\n\x05index\x18\x02 \x01(\x05\x12\x0f\n\x07\x63ommand\x18\x03 \x01(\x0c\"\x9e\x01\n\x14\x41ppendEntriesRequest\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x11\n\tleader_id\x18\x02 \x01(\t\x12\x16\n\x0eprev_log_index\x18\x03 \x01(\x05\x12\x15\n\rprev_log_term\x18\x04 \x01(\x05\x12\x1f\n\x07\x65ntries\x18\x05 \x03(\x0b\x32\x0e.farm.LogEntry\x12\x15\n\rleader_commit\x18\x06 \x01(\x05\"3\n\x12\x41ppendEntriesReply\x12\x0c\n\x04term\x18\x01 \x01(\x05\x12\x0f\n\x07success\x18\x02 \x01(\x08\x32\xdc\x01\n\x07Manager\x12\x35\n\x0bUploadVideo\x12\x13.farm.UploadRequest\x1a\x11.farm.UploadReply\x12\x33\n\x0cReportResult\x12\x12.farm.ResultReport\x1a\x0f.farm.ReportAck\x12\x37\n\tHeartbeat\x12\x16.farm.HeartbeatRequest\x1a\x12.farm.HeartbeatAck\x12,\n\x0bListWorkers\x12\x0b.farm.Empty\x1a\x10.farm.WorkerList2.\n\x06Worker\x12$\n\tSubmitJob\x12\t.farm.Job\x1a\x0c.farm.JobAck2\x80\x01\n\x04Raft\x12\x31\n\x0bRequestVote\x12\x11.farm.VoteRequest\x1a\x0f.farm.VoteReply\x12\x45\n\rAppendEntries\x12\x1a.farm.AppendEntriesRequest\x1a\x18.farm.AppendEntriesReplyb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -42,31 +42,31 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_JOBACK']._serialized_start=302
   _globals['_JOBACK']._serialized_end=380
   _globals['_RESULTREPORT']._serialized_start=382
-  _globals['_RESULTREPORT']._serialized_end=478
-  _globals['_REPORTACK']._serialized_start=480
-  _globals['_REPORTACK']._serialized_end=503
-  _globals['_HEARTBEATREQUEST']._serialized_start=505
-  _globals['_HEARTBEATREQUEST']._serialized_end=559
-  _globals['_HEARTBEATACK']._serialized_start=561
-  _globals['_HEARTBEATACK']._serialized_end=604
-  _globals['_WORKERINFO']._serialized_start=606
-  _globals['_WORKERINFO']._serialized_end=694
-  _globals['_WORKERLIST']._serialized_start=696
-  _globals['_WORKERLIST']._serialized_end=743
-  _globals['_VOTEREQUEST']._serialized_start=745
-  _globals['_VOTEREQUEST']._serialized_end=841
-  _globals['_VOTEREPLY']._serialized_start=843
-  _globals['_VOTEREPLY']._serialized_end=890
-  _globals['_LOGENTRY']._serialized_start=892
-  _globals['_LOGENTRY']._serialized_end=948
-  _globals['_APPENDENTRIESREQUEST']._serialized_start=951
-  _globals['_APPENDENTRIESREQUEST']._serialized_end=1109
-  _globals['_APPENDENTRIESREPLY']._serialized_start=1111
-  _globals['_APPENDENTRIESREPLY']._serialized_end=1162
-  _globals['_MANAGER']._serialized_start=1165
-  _globals['_MANAGER']._serialized_end=1385
-  _globals['_WORKER']._serialized_start=1387
-  _globals['_WORKER']._serialized_end=1433
-  _globals['_RAFT']._serialized_start=1436
-  _globals['_RAFT']._serialized_end=1564
+  _globals['_RESULTREPORT']._serialized_end=495
+  _globals['_REPORTACK']._serialized_start=497
+  _globals['_REPORTACK']._serialized_end=520
+  _globals['_HEARTBEATREQUEST']._serialized_start=522
+  _globals['_HEARTBEATREQUEST']._serialized_end=576
+  _globals['_HEARTBEATACK']._serialized_start=578
+  _globals['_HEARTBEATACK']._serialized_end=621
+  _globals['_WORKERINFO']._serialized_start=623
+  _globals['_WORKERINFO']._serialized_end=711
+  _globals['_WORKERLIST']._serialized_start=713
+  _globals['_WORKERLIST']._serialized_end=760
+  _globals['_VOTEREQUEST']._serialized_start=762
+  _globals['_VOTEREQUEST']._serialized_end=858
+  _globals['_VOTEREPLY']._serialized_start=860
+  _globals['_VOTEREPLY']._serialized_end=907
+  _globals['_LOGENTRY']._serialized_start=909
+  _globals['_LOGENTRY']._serialized_end=965
+  _globals['_APPENDENTRIESREQUEST']._serialized_start=968
+  _globals['_APPENDENTRIESREQUEST']._serialized_end=1126
+  _globals['_APPENDENTRIESREPLY']._serialized_start=1128
+  _globals['_APPENDENTRIESREPLY']._serialized_end=1179
+  _globals['_MANAGER']._serialized_start=1182
+  _globals['_MANAGER']._serialized_end=1402
+  _globals['_WORKER']._serialized_start=1404
+  _globals['_WORKER']._serialized_end=1450
+  _globals['_RAFT']._serialized_start=1453
+  _globals['_RAFT']._serialized_end=1581
 # @@protoc_insertion_point(module_scope)
