@@ -95,6 +95,16 @@ def test_acks_from_an_older_term_are_forgotten():
     log.record_ack(second, "m3", current_term=2)       # m1 and m3 only
     assert log.commit_index == 0
     print("PASS old acks are not reused")
+    
+def test_old_term_entry_is_not_committed_by_counting_alone():
+    log = ReplicatedLog("m1", total_nodes=3)
+    log.append(1, {"job": "old"})                      # written in term 1
+    log.record_ack(1, "m2", current_term=2)            # new leader in term 2
+    assert log.commit_index == 0
+    new_index = log.append(2, {"job": "new"})          # first entry of term 2
+    log.record_ack(new_index, "m2", current_term=2)
+    assert log.commit_index == 2
+    print("PASS old term entry waits for a current term entry")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
@@ -108,3 +118,4 @@ if __name__ == "__main__":
     test_negative_prev_index_is_refused()
     test_follower_refuses_to_erase_a_committed_entry()
     test_acks_from_an_older_term_are_forgotten()
+    test_old_term_entry_is_not_committed_by_counting_alone()

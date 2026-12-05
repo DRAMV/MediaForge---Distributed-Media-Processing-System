@@ -41,7 +41,7 @@ class ReplicatedLog:
             self.entries.append({"term": term, "command": command})
             index = len(self.entries)
             self._acks[index] = {self.node_id}      # the leader has it
-            self._advance_commit()
+            self._advance_commit(term )
             return index
 
     def record_ack(self, index, node_id, current_term=None):
@@ -56,7 +56,7 @@ class ReplicatedLog:
             self._forget_acks_from_older_terms(current_term)
             for i in range(self.commit_index + 1, min(index, len(self.entries)) + 1):
                 self._acks.setdefault(i, set()).update((self.node_id, node_id))
-            self._advance_commit()
+            self._advance_commit(current_term)
             return self.commit_index >= index
 
     def entries_from(self, index):
@@ -73,13 +73,20 @@ class ReplicatedLog:
             self._acks_term = term
         
 
-    def _advance_commit(self):
-        while self.commit_index < len(self.entries):
-            nxt = self.commit_index + 1
-            if len(self._acks.get(nxt, ())) >= self._majority():
-                self.commit_index = nxt
-            else:
+    def _advance_commit(self, current_term):
+        """Move commit_index forward as far as it is safe.
+        
+        Only an entry written in the leader's CURRENT term is commited by counting copies.
+        Older entries become committed together with it.
+        """
+        new_commit = self.commit_index
+        for number in range(self.commit_index + 1, len(self.entries) + 1):
+            copies = len(self._acks.get(number, ()))
+            if copies < self._majority():
                 break
+            if self.term_at(number) == current_term:
+                new_commit = number
+        self.commit_index = new_commit
 
     # ---- follower side ---------------------------------------------------
     def accept(self, prev_index, prev_term, entries):
