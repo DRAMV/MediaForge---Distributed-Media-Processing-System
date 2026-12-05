@@ -5,3 +5,7 @@ services:
   ha-worker-2:
     environment:
       FARM_ENABLE_HEARTBEATS: "1"
+  
+  ha-worker-3:
+    environment:
+      FARM_ENABLE_HEARTBEATS: "1"
