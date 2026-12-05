@@ -367,7 +367,7 @@ class GrpcTransport:
             if reply.success:
                 match = request.prev_log_index + len(request.entries)
                 self._next_index[peer] = match + 1
-                self.log.record_ack(match, peer)
+                self.log.record_ack(match, peer, term)
             else:                                  # follower is missing older entries
                 self._next_index[peer] = max(1, request.prev_log_index)
         return reply.term, reply.success
