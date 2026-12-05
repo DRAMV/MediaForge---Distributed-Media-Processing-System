@@ -16,6 +16,7 @@ class ReplicatedLog:
         self.entries = []          # [{"term": 1, "command": {...}}, ...]
         self.commit_index = 0      # entries 1..commit_index are safe
         self._acks = {}            # entry number -> set of node ids that have it
+        self._acks_term = None
         self._lock = threading.RLock()
 
     def _majority(self):
@@ -36,15 +37,23 @@ class ReplicatedLog:
     def append(self, term, command):
         """Leader writes a new entry. Returns its number."""
         with self._lock:
+            self._forget_acks_from_older_terms(term)
             self.entries.append({"term": term, "command": command})
             index = len(self.entries)
             self._acks[index] = {self.node_id}      # the leader has it
             self._advance_commit()
             return index
 
-    def record_ack(self, index, node_id):
-        """A follower says it has entries up to `index`."""
+    def record_ack(self, index, node_id, current_term=None):
+        """A follower says it has entries up to `index`.
+
+        `current_term` is the leader's term. If it is not given, we use the
+        term of the newest entry in the leader's own log.
+        """
         with self._lock:
+            if current_term is None:
+                current_term = self.term_at(len(self.entries))
+            self._forget_acks_from_older_terms(current_term)
             for i in range(self.commit_index + 1, min(index, len(self.entries)) + 1):
                 self._acks.setdefault(i, set()).update((self.node_id, node_id))
             self._advance_commit()
@@ -56,6 +65,13 @@ class ReplicatedLog:
             if index < 1:
                 index = 1
             return list(self.entries[index - 1:])
+        
+    def _forget_acks_from_older_terms(self, term):
+        """Acks counted under an older leader must not count for this one."""
+        if self._acks_term != term:
+            self._acks = {}
+            self._acks_term = term
+        
 
     def _advance_commit(self):
         while self.commit_index < len(self.entries):
