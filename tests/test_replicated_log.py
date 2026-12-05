@@ -45,6 +45,47 @@ def test_follower_commit_is_capped():
     follower.commit_to(5)
     assert follower.commit_index == 1
     print("PASS commit capped at last entry")
+    
+def test_log_needs_at_least_one_node():
+    try:
+        ReplicatedLog("m1", 0)
+    except ValueError:
+        print("PASS zero nodes refused")
+        return
+    raise AssertionError("expected ValueError")
+
+def test_term_at_outside_the_log_is_zero():
+    log = ReplicatedLog("m1", 3)
+    log.append(1, {"job": "a"})
+    assert log.term_at(0) == 0
+    assert log.term_at(5) == 0
+    assert log.term_at(1) == 1
+    print("PASS term_at outside the log")
+    
+def test_entries_from_zero_or_negative_starts_at_the_beginning():
+    log = ReplicatedLog("m1", 3)
+    log.append(1, {"job": "a"})
+    log.append(1, {"job": "b"})
+    assert len(log.entries_from(0)) == 2
+    assert len(log.entries_from(-3)) == 2
+    assert len(log.entries_from(2)) == 1
+    assert log.entries_from(10) == []
+    print("PASS entries_from handles index below 1")
+    
+def test_negative_prev_index_is_refused():
+    follower = ReplicatedLog("m2", 3)
+    assert follower.accept(-1, 0, [{"term": 1, "command": "a"}]) is False
+    assert follower.last_index() == 0
+    print("PASS negative prev_index refused")
+    
+def test_follower_refuses_to_erase_a_committed_entry():
+    follower = ReplicatedLog("m2", 3)
+    follower.accept(0, 0, [{"term": 1, "command": "a"}])
+    follower.commit_to(1)
+    different = [{"term": 2, "command": "b"}]
+    assert follower.accept(0, 0, different) is False
+    assert follower.entries == [{"term": 1, "command": "a"}]
+    print("PASS committed entry is never erased")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
@@ -52,3 +93,8 @@ if __name__ == "__main__":
     test_conflicting_entries_are_replaced()
     test_heartbeat_does_not_cut_the_log()
     test_follower_commit_is_capped()
+    test_log_needs_at_least_one_node()
+    test_term_at_outside_the_log_is_zero()
+    test_entries_from_zero_or_negative_starts_at_the_beginning()
+    test_negative_prev_index_is_refused()
+    test_follower_refuses_to_erase_a_committed_entry()

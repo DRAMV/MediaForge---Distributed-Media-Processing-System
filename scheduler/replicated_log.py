@@ -9,6 +9,8 @@ class ReplicatedLog:
     """
 
     def __init__(self, node_id, total_nodes):
+        if total_nodes < 1:
+            raise ValueError("total_nodes must be at least 1")
         self.node_id = node_id
         self.total_nodes = total_nodes
         self.entries = []          # [{"term": 1, "command": {...}}, ...]
@@ -20,10 +22,15 @@ class ReplicatedLog:
         return self.total_nodes // 2 + 1
 
     def last_index(self):
-        return len(self.entries)
+        with self._lock:
+            return len(self.entries)
 
     def term_at(self, index):
-        return self.entries[index - 1]["term"] if index >= 1 else 0
+        """Term of entry number `index`. 0 if there is no such entry."""
+        with self._lock:
+            if index < 1 or index > len(self.entries):
+                return 0
+            return self.entries[index - 1]["term"]
 
     # ---- leader side -----------------------------------------------------
     def append(self, term, command):
@@ -46,6 +53,8 @@ class ReplicatedLog:
     def entries_from(self, index):
         """What to send a follower that already has entries 1..index-1."""
         with self._lock:
+            if index < 1:
+                index = 1
             return list(self.entries[index - 1:])
 
     def _advance_commit(self):
@@ -60,6 +69,8 @@ class ReplicatedLog:
     def accept(self, prev_index, prev_term, entries):
         """Follower: add entries after prev_index. False = I'm missing some."""
         with self._lock:
+            if prev_index < 0:
+                return False
             if prev_index > len(self.entries):
                 return False
             if prev_index >= 1 and self.term_at(prev_index) != prev_term:
@@ -69,6 +80,8 @@ class ReplicatedLog:
                 if position < len(self.entries):
                     if self.entries[position]["term"] == entry["term"]:
                         continue                         # already have it
+                    if position < self.commit_index:
+                        return False
                     self.entries = self.entries[:position]   # conflict: cut here
                 self.entries.append(entry)
             return True
