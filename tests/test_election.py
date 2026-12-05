@@ -1,4 +1,5 @@
 import time
+import threading
 
 from scheduler.election import ElectionNode, LEADER
 
@@ -118,9 +119,49 @@ def test_election_thread_survives_an_error():
     assert transport.calls >= 3          # it kept trying after the error
     print("PASS election thread survives an error")
 
+class MeetingTransport:
+    """Every call waits until all `callers` calls are in progress together."""
+
+    def __init__(self, callers):
+        self.meeting = threading.Barrier(callers, timeout=2)
+        self.answered = []
+
+    def _answer(self, peer, term):
+        try:
+            self.meeting.wait()
+        except threading.BrokenBarrierError:
+            return None                      # the calls were not at the same time
+        self.answered.append(peer)
+        return term, True
+
+    def send_heartbeat(self, peer, term, leader_id):
+        return self._answer(peer, term)
+
+    def request_vote(self, peer, term, candidate_id, last_log_index=0, last_log_term=0):
+        return self._answer(peer, term)
+
+
+def test_heartbeats_go_out_to_all_peers_at_the_same_time():
+    transport = MeetingTransport(callers=4)
+    node = ElectionNode("m1", ["m2", "m3", "m4", "m5"], transport)
+    node._send_heartbeats()
+    assert len(transport.answered) == 4
+    print("PASS heartbeats are sent in parallel")
+    
+def test_vote_requests_go_out_to_all_peers_at_the_same_time():
+    transport = MeetingTransport(callers=4)
+    node = ElectionNode("m1", ["m2", "m3", "m4", "m5"], transport)
+    node.start_election()
+    assert len(transport.answered) == 4
+    assert node.state == LEADER
+    print("PASS vote requests are sent in parallel")
+
 if __name__ == "__main__":
     test_one_leader_elected()
     test_new_leader_after_crash()
     test_no_leader_without_majority()
     test_vote_refused_to_a_candidate_with_an_older_log()
     test_election_thread_survives_an_error()
+    test_vote_requests_go_out_to_all_peers_at_the_same_time()
+    test_heartbeats_go_out_to_all_peers_at_the_same_time()
+    test_vote_requests_go_out_to_all_peers_at_the_same_time()
