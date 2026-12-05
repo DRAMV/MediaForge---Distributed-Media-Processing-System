@@ -3,6 +3,8 @@ import random
 import threading
 import time
 
+from concurrent.futures import ThreadPoolExecutor
+
 log = logging.getLogger(__name__)
 FOLLOWER = "FOLLOWER"
 CANDIDATE = "CANDIDATE"
@@ -56,6 +58,27 @@ class ElectionNode:
         if self.state != FOLLOWER:
             print(f"[{self.node_id}] term={self.term} became FOLLOWER")
         self.state = FOLLOWER
+        
+    def _ask_all_peers(self, ask):
+        """Call ask(peer) for every peer at the same time. Returns the replies.
+        
+        One slow or dead peer then delays only itself, not the eothers.
+        """
+        
+        if not self.peers:
+            return []
+        
+        def ask_safely(peer):
+            try:
+                return ask(peer)
+            except Exception:
+                log.exception("asking %s failed", peer)
+                return None
+        
+        with ThreadPoolExecutor(max_workers=len(self.peers)) as pool:
+            return list(pool.map(ask_safely, self.peers))
+        
+    
 
     # ---- answering other managers (called by the network layer) ---------
     def handle_vote_request(self, term, candidate_id,
@@ -122,8 +145,10 @@ class ElectionNode:
     def _send_heartbeats(self):
         with self._lock:
             my_term = self.term
-        for peer in self.peers:
-            reply = self.transport.send_heartbeat(peer, my_term, self.node_id)
+        replies = self._ask_all_peers(
+            lambda peer: self.transport.send_heartbeat(peer, my_term, self.node_id)
+        )
+        for reply in replies:
             if reply is None:
                 continue
             with self._lock:
