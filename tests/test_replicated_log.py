@@ -77,6 +77,15 @@ def test_negative_prev_index_is_refused():
     assert follower.accept(-1, 0, [{"term": 1, "command": "a"}]) is False
     assert follower.last_index() == 0
     print("PASS negative prev_index refused")
+    
+def test_follower_refuses_to_erase_a_committed_entry():
+    follower = ReplicatedLog("m2", 3)
+    follower.accept(0, 0, [{"term": 1, "command": "a"}])
+    follower.commit_to(1)
+    different = [{"term": 2, "command": "b"}]
+    assert follower.accept(0, 0, different) is False
+    assert follower.entries == [{"term": 1, "command": "a"}]
+    print("PASS committed entry is never erased")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
@@ -88,3 +97,4 @@ if __name__ == "__main__":
     test_term_at_outside_the_log_is_zero()
     test_entries_from_zero_or_negative_starts_at_the_beginning()
     test_negative_prev_index_is_refused()
+    test_follower_refuses_to_erase_a_committed_entry()

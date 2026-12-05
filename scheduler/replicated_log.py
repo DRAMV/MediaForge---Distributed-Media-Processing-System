@@ -80,6 +80,8 @@ class ReplicatedLog:
                 if position < len(self.entries):
                     if self.entries[position]["term"] == entry["term"]:
                         continue                         # already have it
+                    if position < self.commit_index:
+                        return False
                     self.entries = self.entries[:position]   # conflict: cut here
                 self.entries.append(entry)
             return True
