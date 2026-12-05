@@ -69,6 +69,8 @@ class ReplicatedLog:
     def accept(self, prev_index, prev_term, entries):
         """Follower: add entries after prev_index. False = I'm missing some."""
         with self._lock:
+            if prev_index < 0:
+                return False
             if prev_index > len(self.entries):
                 return False
             if prev_index >= 1 and self.term_at(prev_index) != prev_term:

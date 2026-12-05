@@ -71,6 +71,12 @@ def test_entries_from_zero_or_negative_starts_at_the_beginning():
     assert len(log.entries_from(2)) == 1
     assert log.entries_from(10) == []
     print("PASS entries_from handles index below 1")
+    
+def test_negative_prev_index_is_refused():
+    follower = ReplicatedLog("m2", 3)
+    assert follower.accept(-1, 0, [{"term": 1, "command": "a"}]) is False
+    assert follower.last_index() == 0
+    print("PASS negative prev_index refused")
 
 if __name__ == "__main__":
     test_commit_needs_majority()
@@ -81,3 +87,4 @@ if __name__ == "__main__":
     test_log_needs_at_least_one_node()
     test_term_at_outside_the_log_is_zero()
     test_entries_from_zero_or_negative_starts_at_the_beginning()
+    test_negative_prev_index_is_refused()
