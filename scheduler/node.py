@@ -35,6 +35,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.monitor = HeartbeatMonitor()
         self.leases = (LeaseTable(on_expire=self._lease_expired) if config.ENABLE_LEASES else None)
         self.dedup = Dedup() if config.ENABLE_DEDUP else None
+        self.requeue_attempts = {}            # job id -> latest attempt number
 
     def _worker_is_dead(self, address):
         """True when the heartbeat monitor says the worker at this address is DEAD."""
@@ -55,8 +56,11 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                     self.store.create(
                         command["job_id"], command["filename"], command["task_type"]
                     )
+                elif command.get("op") == "REQUEUE_JOB":
+                    self.requeue_attempts[command["job_id"]] = command["attempt"]
                 elif command.get("op") == "JOB_DONE":
                     self.store.remove(command["job_id"])
+                    self.requeue_attempts.pop(command["job_id"], None)
 
     def _wait_for_commit(self, index):
         """Wait until log entry 'index' is committed .
@@ -82,6 +86,30 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         committed = self._wait_for_commit(index)
         if not committed:
             self.event_log.info(f"job={job_id} committed in log (index {index})")
+        return committed
+    
+    def record_requeue(self, job_id, attempt):
+        """Leader: tell every manager this job is being tried again.
+
+        `attempt` is the new attempt number (the first try is 1, so the
+        first requeue is 2). Returns True once a majority has the record.
+        """
+        if attempt < 1:
+            raise ValueError("attempt must be at least 1")
+        if self.log is None:                     # single manager, no log
+            self.requeue_attempts[job_id] = attempt
+            return True
+        if self.election is not None and self.election.state != LEADER:
+            return False                         # only the leader writes to the log
+        index = self.log.append(self.election.term, {
+            "op": "REQUEUE_JOB",
+            "job_id": job_id,
+            "attempt": attempt,
+        })
+        committed = self._wait_for_commit(index)
+        if committed:
+            self.event_log.info(f"job={job_id} requeued, attempt {attempt} "
+                                f"committed in log (index {index})")
         return committed
 
     def _pick_task(self, request):
