@@ -58,6 +58,19 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 elif command.get("op") == "JOB_DONE":
                     self.store.remove(command["job_id"])
 
+    def _wait_for_commit(self, index):
+        """Wait until log entry 'index' is committed .
+        
+        Retunrs true if it was committed, False if the timeout expired.
+        """
+        end = time.time() + REPLICATION_TIMEOUT
+        while time.time() < end:
+            if self.log.commit_index >= index:
+                self.apply_committed()
+                return True
+            time.sleep(0.05)
+        return False
+    
     def _replicate(self, job_id, filename, task_type):
         """Write the job to the log and wait until a majority has a copy."""
         index = self.log.append(self.election.term, {
@@ -66,14 +79,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             "filename": filename,
             "task_type": task_type,
         })
-        end = time.time() + REPLICATION_TIMEOUT
-        while time.time() < end:
-            if self.log.commit_index >= index:
-                self.apply_committed()
-                self.event_log.info(f"job={job_id} committed in log (index {index})")
-                return True
-            time.sleep(0.05)
-        return False
+        committed = self._wait_for_commit(index)
+        if not committed:
+            self.event_log.info(f"job={job_id} committed in log (index {index})")
+        return committed
 
     def _pick_task(self, request):
         if request.task_type:
