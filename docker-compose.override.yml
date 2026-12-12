@@ -1,0 +1,20 @@
+# docker-compose.override.yml  (M1, optional - safe to delete)
+#
+# Compose merges this file with docker-compose.yml AUTOMATICALLY (same
+# folder, no extra flags needed), so the clock-skew watcher can be
+# switched on for the HA managers without touching M2's file.
+#
+# Keep it for the skew demo, delete it when not needed - or ask M2 to
+# move the FARM_ENABLE_SKEW_WATCH line into the x-ha-env anchor for good.
+#
+# Still needs --force-recreate after adding: flags are read once at startup.
+services:
+  manager-1:
+    environment:
+      FARM_ENABLE_SKEW_WATCH: "1"
+  manager-2:
+    environment:
+      FARM_ENABLE_SKEW_WATCH: "1"
+  manager-3:
+    environment:
+      FARM_ENABLE_SKEW_WATCH: "1"

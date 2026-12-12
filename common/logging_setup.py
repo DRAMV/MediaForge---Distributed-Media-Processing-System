@@ -52,6 +52,20 @@ def setup_logging(component, level=None):
         logger.addHandler(logfile)
 
     logger.propagate = False   # don't double-print via the root logger
+    skew_log = logging.getLogger("common.clock")
+    if not skew_log.handlers:
+        skew_handler = logging.StreamHandler(sys.stdout)
+        skew_handler.setFormatter(formatter)
+        skew_log.addHandler(skew_handler)
+        skew_log.setLevel(logging.WARNING)
+        skew_log.propagate = False
+
+    global _skew_watch
+    if config.ENABLE_SKEW_WATCH and _skew_watch is None:
+        _skew_watch = SkewWatchdog(max_drift_s=config.SKEW_MAX_DRIFT)
+        _skew_watch.start()
+        logger.info("clock skew watchdog on (max drift %.1fs)", config.SKEW_MAX_DRIFT)
+
     return logger
 
 
