@@ -376,10 +376,11 @@ class GrpcTransport:
     def _build_append(self, peer, term, leader_id):
         if self.log is None:
             return farm_pb2.AppendEntriesRequest(term=term, leader_id=leader_id)
-        if term != self._leader_term:            # new term: start over
-            self._leader_term = term
-            self._next_index = {}
-        next_index = self._next_index.get(peer, self.log.last_index() + 1)
+        with self._lock:
+            if term != self._leader_term:        # new term: start over
+                self._leader_term = term
+                self._next_index = {}
+            next_index = self._next_index.get(peer, self.log.last_index() + 1)
         prev = next_index - 1
         entries = [
             farm_pb2.LogEntry(term=e["term"], index=next_index + n,
@@ -404,7 +405,7 @@ class GrpcTransport:
             if reply.success:
                 match = request.prev_log_index + len(request.entries)
                 self._next_index[peer] = match + 1
-                self.log.record_ack(match, peer)
+                self.log.record_ack(match, peer, term)
             else:                                  # follower is missing older entries
                 self._next_index[peer] = max(1, request.prev_log_index)
         return reply.term, reply.success

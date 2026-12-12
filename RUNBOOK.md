@@ -18,7 +18,7 @@ Verified on: Docker Desktop 29.9.3 / Compose v5.7.0, image `mediaforge` (Python 
   are downloaded; that layer also survives `requirements.txt` edits.
 - `requirements.txt` pins `av==18.1.0`: faster-whisper 1.2.1 passes `metadata_errors` to
   `av.open()`, which PyAV 19 removed (subtitle jobs fail with a TypeError otherwise).
-- Ports: `50051` (manager), `50061-50063` (HA managers), `8080`/`8081` (status pages).
+- Ports: `50051` (manager), `50061-50065` (HA managers), `8080`/`8081` (status pages).
 - Input file exists: `samples/sample.mp4` (~40 MB, under the 64 MiB gRPC limit).
 - macOS on this external volume can create `._*` AppleDouble sidecars that break Docker's
   context reader. If a build fails with `failed to xattr ._...`, run:
@@ -282,40 +282,41 @@ Stop the basic stack first, then start the HA profiles by name:
 
 ```bash
 docker compose down                 # if the basic stack is running
-docker compose up -d --build manager-1 manager-2 manager-3 ha-worker-1 ha-worker-2
-docker compose logs manager-1 manager-2 manager-3 | grep 'became LEADER'
+docker compose up -d --build manager-1 manager-2 manager-3 manager-4 manager-5 ha-worker-1 ha-worker-2 ha-worker-3
+docker compose logs manager-1 manager-2 manager-3 manager-4 manager-5 | grep 'became LEADER'
 ```
 
 `FARM_PEERS`, `FARM_WORKERS`, election and heartbeats are already set in `docker-compose.yml`.
-Host ports: manager-1 → `50061`, manager-2 → `50062`, manager-3 → `50063` (all internal `50051`).
+Host ports: manager-1 → `50061`, manager-2 → `50062`, manager-3 → `50063`, manager-4 → `50064`, manager-5 → `50065` (all internal `50051`).
+A majority is 3 of 5, so the cluster keeps working with up to 2 managers down.
 
 Only the leader accepts uploads; each candidate logs `became CANDIDATE`, the winner
 `became LEADER (N votes)`, the others `became FOLLOWER`.
 
 ```bash
 # try each manager from inside the compose network:
-for n in 1 2 3; do
+for n in 1 2 3 4 5; do
   echo "== manager-$n =="
   docker compose run --rm client python -m client.client samples/sample.mp4 \
     --manager manager-$n:50051 --task transcode --timeout 120 2>&1 | tail -3
 done
 
 # replication evidence on the leader:
-docker compose logs manager-1 manager-2 manager-3 | grep 'committed in log (index'
+docker compose logs manager-1 manager-2 manager-3 manager-4 manager-5 | grep 'committed in log (index'
 # non-leader rejection evidence:
-docker compose logs manager-1 manager-2 manager-3 | grep -E 'NOT_LEADER|rejected upload'
+docker compose logs manager-1 manager-2 manager-3 manager-4 manager-5 | grep -E 'NOT_LEADER|rejected upload'
 # workers forwarding a result to a follower:
-docker compose logs manager-1 manager-2 manager-3 | grep 'forwarding result job='
+docker compose logs manager-1 manager-2 manager-3 manager-4 manager-5 | grep 'forwarding result job='
 ```
 
 Inject a Lamport-skewed heartbeat on any node as in §6.3; votes use log freshness
 (`last_log_term, last_log_index`), so a node with a stale log cannot win.
 
-Fault scripts (run from the repo root, all three managers must be up):
+Fault scripts (run from the repo root, all five managers must be up):
 
 ```bash
 ./faults/kill_leader.sh                 # auto-detects current leader from "became LEADER" and kills it
-docker compose logs -f manager-1 manager-2 manager-3   # watch a new LEADER line (usually ~2 s)
+docker compose logs -f manager-1 manager-2 manager-3 manager-4 manager-5   # watch a new LEADER line (usually ~2 s)
 ./faults/demo_failover.sh               # kills leader, prints "New leader elected X.XX s after the kill"
 ./faults/restart_node.sh manager-1      # restart the victim; it catches up via AppendEntries
 ```
@@ -323,8 +324,8 @@ docker compose logs -f manager-1 manager-2 manager-3   # watch a new LEADER line
 Manual partition/heal (the `partition_network.sh`, `heal_network.sh`, `skew_clock.sh` files are empty):
 
 ```bash
-docker compose pause manager-2; sleep 20; docker compose logs -f manager-1 manager-3
-docker compose unpause manager-2
+docker compose pause manager-4 manager-5; sleep 20; docker compose logs -f manager-1 manager-2 manager-3
+docker compose unpause manager-4 manager-5
 ```
 
 Caveat: HA workers are configured with `FARM_MANAGER_ADDRESS=manager-1:50051`. If manager-1 is the

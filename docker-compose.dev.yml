@@ -38,10 +38,22 @@ services:
     volumes:
       - .:/app
 
+  manager-4:
+    volumes:
+      - .:/app
+
+  manager-5:
+    volumes:
+      - .:/app
+
   ha-worker-1:
     volumes:
       - .:/app
 
   ha-worker-2:
+    volumes:
+      - .:/app
+
+  ha-worker-3:
     volumes:
       - .:/app
