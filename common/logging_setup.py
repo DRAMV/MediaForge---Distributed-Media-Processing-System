@@ -12,12 +12,18 @@ import logging
 import os
 import sys
 
+from common import config
+from common.clock import SkewWatchdog
+
 # 14:32:01.123 [manager] [H4] message...
 _LOG_FORMAT = "%(asctime)s.%(msecs)03d [%(name)s] %(message)s"
 _TIME_FORMAT = "%H:%M:%S"
 
 # components already configured (guards against duplicate handlers)
 _configured = set()
+
+# the one shared skew watchdog (started once, guarded against double-start)
+_skew_watch = None
 
 
 def setup_logging(component, level=None):
