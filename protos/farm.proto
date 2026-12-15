@@ -26,6 +26,9 @@ message UploadRequest {
     string filename = 1; // ex:"myVideo.mp4"
     bytes data = 2;
     string task_type = 3; // "transcode"|"thumbnail"|"subtitles"|"moderation"; empty = manager picks
+    int64 lamport = 4;    // M1: client's clock at upload; manager merges it (0 when clocks are off)
+    int64 version = 5;    // M1: which edit of this file (1 = first); higher beats lower; 0 = not declared
+    string client_id = 6; // M1: unique uploader name; breaks version ties in the total order
 }
 
 message UploadReply{
@@ -34,7 +37,8 @@ message UploadReply{
     string detail = 3; // human-readable summary of what worker did
     string task_type = 4;
     int64 lamport = 5; // manager's Lamport clock when the result was accepted
-    
+    bool won = 6;      // M1: false = an already-accepted upload beats this one (stale or lost tie)
+    string verdict = 7; // M1: human-readable reason, e.g. "accepted v2 (beats stored v1)"
 }
 
 message Job {

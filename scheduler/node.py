@@ -19,6 +19,7 @@ from scheduler.scheduler_core import SchedulerCore
 from scheduler.state_store import JobStore
 from scheduler.leases import LeaseTable
 from scheduler.dedup import Dedup, DONE
+from scheduler.versions import VersionTable
 
 REPLICATION_TIMEOUT = 5.0   # seconds to wait for a majority to copy a job
 
@@ -35,6 +36,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.monitor = HeartbeatMonitor()
         self.leases = (LeaseTable(on_expire=self._lease_expired) if config.ENABLE_LEASES else None)
         self.dedup = Dedup() if config.ENABLE_DEDUP else None
+        self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
 
     def _worker_is_dead(self, address):
@@ -140,7 +142,8 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             self.dedup.fail(dedup_key)
         self.event_log.info(f"job={job_id} FAILED: {detail}")
         return farm_pb2.UploadReply(
-            job_id=job_id, data=b"", detail=detail, task_type=task_type
+            job_id=job_id, data=b"", detail=detail, task_type=task_type,
+            won=False,
         )
 
     def UploadVideo(self, request, context):
@@ -158,9 +161,37 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 f"Unknown task type: {task_type}",
             )
 
+        # M1: the version referee. Only uploads that DECLARE a version
+        # (version >= 1) go through it; phase-1 clients send version 0 and
+        # skip it, so their behaviour is exactly as before.
+        version_reason = ""
+        if request.version >= 1:
+            if config.ENABLE_CLOCKS and request.lamport:
+                self.clock.recv(request.lamport)   # merge the client's stamp
+            won, version_reason = self.versions.check(
+                request.filename, request.version,
+                (request.lamport, request.client_id),
+            )
+            if not won:
+                self.event_log.info(
+                    f"version race: {request.filename} v{request.version} "
+                    f"from {request.client_id or '?'} declined: {version_reason}"
+                )
+                return farm_pb2.UploadReply(
+                    job_id="-", data=b"", task_type=task_type,
+                    detail=version_reason,
+                    won=False, verdict=version_reason,
+                )
+
         dedup_key = None
         if self.dedup is not None:
-            dedup_key = hashlib.sha256(request.data).hexdigest()
+            digest = hashlib.sha256(request.data).hexdigest()
+            # M4's planned key change, applied here because the key is
+            # built in this file: identical bytes with a DIFFERENT declared
+            # version are different inputs, so v2 of the same file is
+            # processed instead of being answered from the cache.
+            dedup_key = (f"{digest}:v{request.version}"
+                         if request.version >= 1 else digest)
             fresh, existing = self.dedup.claim(dedup_key)
             if not fresh and existing.status == DONE:
                 self.event_log.info(f"dedup hit: {request.filename} "
@@ -169,12 +200,15 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                     job_id="-", data=b"", task_type=task_type,
                     detail=f"duplicate input: identical file already "
                         f"processed ({existing.detail})",
+                    won=True,
                 )
         # a concurrent IN_PROGRESS duplicate still gets processed (v1 behaviour)
 
         job_id = "J-" + uuid.uuid4().hex[:8]
+        vers_line = (f" v{request.version} from {request.client_id}"
+                     if request.version >= 1 else "")
         event(self.event_log, "H2", f"got video job={job_id} "
-              f"file={request.filename} bytes={len(request.data)}")
+              f"file={request.filename}{vers_line} bytes={len(request.data)}")
         self.store.create(job_id, request.filename, task_type)
         if self.log is not None and not self._replicate(
                 job_id, request.filename, task_type):
@@ -183,6 +217,11 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 "could not copy the job to a majority of managers",
                 dedup_key=dedup_key
             )
+        if request.version >= 1:
+            # M1: the upload survived replication - only now it consumes
+            # its version slot (a retry with the same stamp can still win).
+            self.versions.accept(request.filename, request.version,
+                                 (request.lamport, request.client_id), job_id)
             
         ack = None
         for worker_address in self.scheduler.order():
@@ -254,6 +293,8 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             detail=result.detail,
             task_type=task_type,
             lamport=self.clock.value if config.ENABLE_CLOCKS else 0,
+            won=True,
+            verdict=version_reason,
         )
     def _forward_result(self, request):
         """A worker reported to a follower: pass the result on to the leader."""
