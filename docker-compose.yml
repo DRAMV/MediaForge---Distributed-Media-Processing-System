@@ -70,6 +70,14 @@ services:
       - ./results:/app/results
 
 
+  # M4 exactly-once side-effect demo, exposed on host port 8090.
+  publisher:
+    <<: *farm
+    command: uvicorn publisher.mock_youtube:app --host 0.0.0.0 --port 8090
+    ports:
+      - "8090:8090"
+
+
   # ---- high-availability set: start these by name (see top of file) ----
   manager-1:
     <<: *farm
