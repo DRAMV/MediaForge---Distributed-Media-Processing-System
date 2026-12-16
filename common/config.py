@@ -84,6 +84,9 @@ ENABLE_LEASES = _bool("FARM_ENABLE_LEASES", False)            # M4: jobs expire 
 LEASE_SECONDS = _float("FARM_LEASE_SECONDS", 15.0)            # M4: lease duration
 MAX_ATTEMPTS = _int("FARM_MAX_ATTEMPTS", 3)                   # M3: stop requeueing after N tries, mark job failed
 ENABLE_DEDUP = _bool("FARM_ENABLE_DEDUP", False)              # M4: same job_id processed once
+ENABLE_SCHEDULES = _bool("FARM_ENABLE_SCHEDULES", False)      # M1: leader-only timer for scheduled jobs
+SCHEDULE_TICK = _float("FARM_SCHEDULE_TICK", 0.5)             # M1: how often the timer wakes (seconds)
+DEMO_SCHEDULE_IN = _float("FARM_DEMO_SCHEDULE_IN", 0.0)       # M1: demo hook - leader arms one schedule N s after taking over (0 = off)
 
 # ---- v3: Raft leader election + replicated log (M2 consumes these) -------------
 # NOTE: RAFT heartbeat (leader->followers, sub-second) is NOT the worker
