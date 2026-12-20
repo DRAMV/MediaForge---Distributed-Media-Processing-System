@@ -43,11 +43,15 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.requeue_attempts = {}            # job id -> latest attempt number
         self.dedup_keys = {}
         self.split_jobs = {}
+        self.done_tasks = set()
+        self.failed_tasks = {}
         self._op_handlers = {
             "ENQUEUE_JOB": self._apply_enqueue_job,
             "REQUEUE_JOB": self._apply_requeue_job,
             "JOB_DONE": self._apply_job_done,
             "SPLIT_JOB": self._apply_split_job,
+            "TASK_DONE": self._apply_task_done,
+            "TASK_FAILED": self._apply_task_failed,
         }
         self.schedules = (
             ScheduleTable(event_log=self.event_log)
@@ -124,7 +128,6 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             command["attempt"]
         )
 
-
     def _apply_job_done(self, command):
         self.store.remove(command["job_id"])
         self._forget_job(command["job_id"])
@@ -134,10 +137,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             task["task_id"]
             for task in self.split_jobs.pop(job_id, [])
         ]
-
         for name in [job_id] + task_ids:
             self.requeue_attempts.pop(name, None)
-
+            self.done_tasks.discard(name)
+            self.failed_tasks.pop(name, None)
         self.dedup_keys.pop(job_id, None)
 
     def _apply_split_job(self, command):
@@ -205,6 +208,85 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def _apply_schedule_op(self, command):
         self.event_log.info(self.schedules.apply_op(command))
+
+    def _task_entry_is_current(self, command):
+        problem = log_ops.check_task_op(command)
+
+        if problem:
+            self.event_log.warning(
+                f"ignored {command.get('op')}: {problem}"
+            )
+            return False
+
+        task_id = command["task_id"]
+        attempt = command["attempt"]
+
+        if attempt != self.current_attempt(task_id):
+            self.event_log.info(
+                f"ignored stale {command['op']} for {task_id}: "
+                f"attempt {attempt}, "
+                f"current {self.current_attempt(task_id)}"
+            )
+            return False
+
+        return True
+
+    def _apply_task_done(self, command):
+        if not self._task_entry_is_current(command):
+            return
+
+        task_id = command["task_id"]
+
+        if task_id in self.done_tasks or task_id in self.failed_tasks:
+            return
+
+        self.done_tasks.add(task_id)
+
+        hook = getattr(self.store, "apply_task_done", None)
+
+        if hook is not None:
+            hook(command)
+
+    def _apply_task_failed(self, command):
+        if not self._task_entry_is_current(command):
+            return
+
+        task_id = command["task_id"]
+
+        if task_id in self.done_tasks or task_id in self.failed_tasks:
+            return
+
+        self.failed_tasks[task_id] = command.get("reason", "")
+
+        hook = getattr(self.store, "apply_task_failed", None)
+
+        if hook is not None:
+            hook(command)
+
+    def record_task_done(self, job_id, task_id, attempt):
+        command = {
+            "op": "TASK_DONE",
+            "job_id": job_id,
+            "task_id": task_id,
+            "attempt": attempt,
+        }
+
+        return self._record_checked(
+            command, log_ops.check_task_op
+        )
+
+    def record_task_failed(self, job_id, task_id, attempt, reason=""):
+        command = {
+            "op": "TASK_FAILED",
+            "job_id": job_id,
+            "task_id": task_id,
+            "attempt": attempt,
+            "reason": reason,
+        }
+
+        return self._record_checked(
+            command, log_ops.check_task_op
+        )
 
     def _record_checked(self, command, check):
         problem = check(command)

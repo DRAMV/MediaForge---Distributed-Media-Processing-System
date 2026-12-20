@@ -171,6 +171,125 @@ def test_job_done_forgets_the_task_attempts_too():
 
     assert manager.requeue_attempts == {}
 
+def test_task_done_counts_when_it_is_for_the_current_attempt():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+    follower = Manager(None, log)
+
+    assert leader.record_task_done("J-1", "J-1.seg1", 1) is True
+
+    follower.apply_committed()
+
+    assert "J-1.seg1" in leader.done_tasks
+    assert "J-1.seg1" in follower.done_tasks
+
+
+def test_a_late_answer_from_an_old_attempt_is_ignored():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+
+    leader.record_requeue("J-1", 2, task_id="J-1.seg1")
+    leader.record_task_done("J-1", "J-1.seg1", 1)
+
+    assert "J-1.seg1" not in leader.done_tasks
+
+    leader.record_task_done("J-1", "J-1.seg1", 2)
+
+    assert "J-1.seg1" in leader.done_tasks
+
+
+def test_the_first_final_answer_wins():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+
+    leader.record_task_done("J-1", "J-1.seg1", 1)
+    leader.record_task_failed(
+        "J-1", "J-1.seg1", 1, reason="too late"
+    )
+
+    assert "J-1.seg1" in leader.done_tasks
+    assert leader.failed_tasks == {}
+
+    leader.record_task_failed(
+        "J-1", "J-1.seg2", 1, reason="gave up"
+    )
+    leader.record_task_done("J-1", "J-1.seg2", 1)
+
+    assert leader.failed_tasks == {"J-1.seg2": "gave up"}
+    assert "J-1.seg2" not in leader.done_tasks
+
+
+def test_task_entries_are_idempotent_and_bad_ones_are_refused_or_ignored():
+    log = ReplicatedLog("m1", total_nodes=1)
+    logger, handler = make_logger("task-bad")
+    leader = Manager(FakeElection(), log, event_log=logger)
+
+    leader.record_task_done("J-1", "J-1.seg1", 1)
+    leader.apply_committed()
+    leader.apply_committed()
+
+    assert leader.done_tasks == {"J-1.seg1"}
+
+    try:
+        leader.record_task_done("J-1", "J-1.seg1", 0)
+        raise AssertionError("expected ValueError")
+    except ValueError:
+        pass
+
+    log.append(1, {
+        "op": "TASK_DONE",
+        "job_id": "J-1",
+        "task_id": "J-1.seg9",
+        "attempt": 0
+    })
+
+    leader.apply_committed()
+
+    assert "J-1.seg9" not in leader.done_tasks
+    assert any(
+        "ignored TASK_DONE" in line for line in handler.lines
+    )
+
+
+def test_a_non_leader_writes_no_task_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    follower = Manager(FakeElection(state="FOLLOWER"), log)
+
+    assert follower.record_task_done("J-1", "J-1.seg1", 1) is False
+    assert follower.record_task_failed("J-1", "J-1.seg1", 1) is False
+    assert log.last_index() == 0
+
+
+def test_the_store_hooks_are_called_for_task_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    done, failed = [], []
+
+    manager.store.apply_task_done = done.append
+    manager.store.apply_task_failed = failed.append
+
+    manager.record_task_done("J-1", "J-1.seg1", 1)
+    manager.record_task_failed("J-1", "J-1.seg2", 1)
+
+    assert len(done) == 1
+    assert len(failed) == 1
+
+
+def test_job_done_forgets_finished_and_failed_tasks():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    manager.record_split("J-1", split())
+    manager.record_task_done("J-1", "J-1.seg1", 1)
+    manager.record_task_failed("J-1", "J-1.seg2", 1)
+
+    log.append(1, {"op": "JOB_DONE", "job_id": "J-1"})
+
+    manager.apply_committed()
+
+    assert manager.done_tasks == set()
+    assert manager.failed_tasks == {}
 
 if __name__ == "__main__":
     test_split_reaches_every_manager()
@@ -184,3 +303,10 @@ if __name__ == "__main__":
     test_requeue_can_name_a_task_and_old_entries_still_work()
     test_requeue_without_a_log_can_name_a_task()
     test_job_done_forgets_the_task_attempts_too()
+    test_task_done_counts_when_it_is_for_the_current_attempt()
+    test_a_late_answer_from_an_old_attempt_is_ignored()
+    test_the_first_final_answer_wins()
+    test_task_entries_are_idempotent_and_bad_ones_are_refused_or_ignored()
+    test_a_non_leader_writes_no_task_entries()
+    test_the_store_hooks_are_called_for_task_entries()
+    test_job_done_forgets_finished_and_failed_tasks()
