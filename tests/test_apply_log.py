@@ -1,6 +1,7 @@
 import logging
 import scheduler.node as node_module
 import hashlib
+import time
 
 from common import config
 from protos import farm_pb2
@@ -280,6 +281,78 @@ def test_upload_video_writes_the_dedup_key_into_the_log():
     entry = log.entries[0]["command"]
     assert entry["op"] == "ENQUEUE_JOB"
     assert entry["dedup_key"] == hashlib.sha256(b"hello").hexdigest()
+    
+def manager_with_schedules(election, log):
+    old = config.ENABLE_SCHEDULES
+    config.ENABLE_SCHEDULES = True
+
+    try:
+        return Manager(
+            election, log,
+            event_log=make_logger("sched")[0]
+        )
+    finally:
+        config.ENABLE_SCHEDULES = old
+
+
+def test_a_schedule_fires_once_and_every_manager_gets_the_job():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = manager_with_schedules(FakeElection(), log)
+    follower = manager_with_schedules(None, log)
+
+    ok, detail = leader.schedules.schedule(
+        "S-1", time.time() - 1, "a.mp4", "transcode"
+    )
+
+    assert ok, detail
+
+    leader.schedules._tick()
+    leader.schedules._tick()
+    follower.apply_committed()
+
+    job_id = leader.schedules.fired()["S-1"]["job_id"]
+
+    assert len(leader.schedules.fired()) == 1
+    assert leader.store.state(job_id) == "QUEUED"
+    assert follower.store.state(job_id) == "QUEUED"
+    assert follower.schedules.was_fired("S-1")
+
+
+def test_a_follower_timer_never_fires():
+    log = ReplicatedLog("m1", total_nodes=1)
+    follower = manager_with_schedules(
+        FakeElection(state="FOLLOWER"), log
+    )
+
+    follower.schedules._arm({
+        "schedule_id": "S-1",
+        "fire_at": time.time() - 1,
+        "filename": "a.mp4",
+        "task_type": "transcode"
+    })
+
+    follower.schedules._tick()
+
+    assert log.last_index() == 0
+    assert not follower.schedules.was_fired("S-1")
+
+
+def test_single_manager_without_a_log_still_fires_schedules():
+    manager = manager_with_schedules(None, None)
+
+    assert manager.schedules.record_op is None
+
+    ok, detail = manager.schedules.schedule(
+        "S-1", time.time() - 1, "a.mp4", "transcode"
+    )
+
+    assert ok, detail
+
+    manager.schedules._tick()
+
+    job_id = manager.schedules.fired()["S-1"]["job_id"]
+
+    assert manager.store.state(job_id) == "QUEUED"
 
 if __name__ == "__main__":
     test_follower_creates_then_forgets_a_job()
@@ -301,3 +374,6 @@ if __name__ == "__main__":
     test_the_leader_remembers_the_key_even_though_it_created_the_job_first()
     test_no_key_means_none_and_job_done_forgets_the_key()
     test_upload_video_writes_the_dedup_key_into_the_log()
+    test_a_schedule_fires_once_and_every_manager_gets_the_job()
+    test_a_follower_timer_never_fires()
+    test_single_manager_without_a_log_still_fires_schedules()
