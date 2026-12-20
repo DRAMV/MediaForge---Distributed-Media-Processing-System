@@ -115,8 +115,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         key = command.get("dedup_key")
         if key:
             self.dedup_keys[command["job_id"]] = key
+
     def _apply_requeue_job(self, command):
-        self.requeue_attempts[command["job_id"]] = command["attempt"]
+        name = command.get("task_id") or command["job_id"]
+
+        self.requeue_attempts[name] = max(
+            self.current_attempt(name),
+            command["attempt"]
+        )
 
 
     def _apply_job_done(self, command):
@@ -230,23 +236,35 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         return committed
 
-    def record_requeue(self, job_id, attempt):
-        """Tell every manager this job is being tried again."""
+    def record_requeue(self, job_id, attempt, task_id=None):
         if attempt < 1:
             raise ValueError("attempt must be at least 1")
-        if self.log is None:
-            self.requeue_attempts[job_id] = attempt
-            return True
-        committed = self._record_op({
+
+        command = {
             "op": "REQUEUE_JOB",
             "job_id": job_id,
             "attempt": attempt,
-        })
+        }
+
+        if task_id:
+            command["task_id"] = task_id
+
+        if self.log is None:
+            self._apply_one(command)
+            return True
+
+        committed = self._record_op(command)
+
         if committed:
             self.event_log.info(
-                f"job={job_id} requeued, attempt {attempt} committed in log"
+                f"{task_id or job_id} requeued, attempt {attempt} "
+                f"committed in log"
             )
+
         return committed
+
+    def current_attempt(self, name):
+        return self.requeue_attempts.get(name, 1)
     
     def _pick_task(self, request):
         if request.task_type:

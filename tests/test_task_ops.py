@@ -127,6 +127,49 @@ def test_job_done_forgets_the_split():
     manager.apply_committed()
 
     assert manager.split_jobs == {}
+    
+def test_requeue_can_name_a_task_and_old_entries_still_work():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+    follower = Manager(None, log)
+
+    assert leader.record_requeue("J-1", 2) is True
+    assert leader.record_requeue(
+        "J-2", 3, task_id="J-2.seg1"
+    ) is True
+
+    leader.record_requeue("J-2", 2, task_id="J-2.seg1")
+
+    follower.apply_committed()
+
+    assert follower.current_attempt("J-1") == 2
+    assert follower.current_attempt("J-2.seg1") == 3
+    assert follower.current_attempt("J-2.seg2") == 1
+    assert "task_id" not in log.entries[0]["command"]
+
+
+def test_requeue_without_a_log_can_name_a_task():
+    manager = Manager(None, None)
+
+    assert manager.record_requeue(
+        "J-1", 2, task_id="J-1.seg1"
+    ) is True
+
+    assert manager.current_attempt("J-1.seg1") == 2
+
+
+def test_job_done_forgets_the_task_attempts_too():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    manager.record_split("J-1", split())
+    manager.record_requeue("J-1", 2, task_id="J-1.seg1")
+
+    log.append(1, {"op": "JOB_DONE", "job_id": "J-1"})
+
+    manager.apply_committed()
+
+    assert manager.requeue_attempts == {}
 
 
 if __name__ == "__main__":
@@ -138,3 +181,6 @@ if __name__ == "__main__":
     test_split_without_a_log_works_on_a_single_manager()
     test_the_store_hook_is_called_when_the_store_has_one()
     test_job_done_forgets_the_split()
+    test_requeue_can_name_a_task_and_old_entries_still_work()
+    test_requeue_without_a_log_can_name_a_task()
+    test_job_done_forgets_the_task_attempts_too()
