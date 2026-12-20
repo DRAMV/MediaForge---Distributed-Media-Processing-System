@@ -1,3 +1,6 @@
+import logging
+import scheduler.node as node_module
+
 from scheduler.election import LEADER
 from scheduler.node import Manager
 from scheduler.replicated_log import ReplicatedLog
@@ -105,6 +108,48 @@ def test_attempt_below_one_is_refused():
         return
     raise AssertionError("expected ValueError")
 
+class ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+def make_logger(name):
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    handler = ListHandler()
+    logger.handlers = [handler]
+    logger.propagate = False
+    return logger, handler
+
+
+def test_replicate_logs_committed_when_it_is_committed():
+    logger, handler = make_logger("replicate-ok")
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log, event_log=logger)
+
+    assert manager._replicate("J-1", "a.mp4", "transcode") is True
+    assert any("committed in log" in line for line in handler.lines)
+
+
+def test_replicate_says_nothing_when_there_is_no_majority():
+    logger, handler = make_logger("replicate-timeout")
+    log = ReplicatedLog("m1", total_nodes=3)
+    manager = Manager(FakeElection(), log, event_log=logger)
+
+    old_timeout = node_module.REPLICATION_TIMEOUT
+    node_module.REPLICATION_TIMEOUT = 0.2
+
+    try:
+        assert manager._replicate("J-1", "a.mp4", "transcode") is False
+    finally:
+        node_module.REPLICATION_TIMEOUT = old_timeout
+
+    assert not any("committed in log" in line for line in handler.lines)
+
 if __name__ == "__main__":
     test_follower_creates_then_forgets_a_job()
     test_applying_twice_changes_nothing()
@@ -115,3 +160,5 @@ if __name__ == "__main__":
     test_a_manager_that_is_not_the_leader_writes_nothing()
     test_requeue_without_a_log_is_remembered_locally()
     test_attempt_below_one_is_refused()
+    test_replicate_logs_committed_when_it_is_committed()
+    test_replicate_says_nothing_when_there_is_no_majority()

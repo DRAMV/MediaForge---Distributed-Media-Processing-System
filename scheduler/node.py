@@ -65,9 +65,9 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                     self.requeue_attempts.pop(command["job_id"], None)
 
     def _wait_for_commit(self, index):
-        """Wait until log entry 'index' is committed .
-        
-        Retunrs true if it was committed, False if the timeout expired.
+        """Wait until log entry `index` is committed (a majority has a copy).
+
+        Returns True if it was committed, False if the timeout expired.
         """
         end = time.time() + REPLICATION_TIMEOUT
         while time.time() < end:
@@ -86,7 +86,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             "task_type": task_type,
         })
         committed = self._wait_for_commit(index)
-        if not committed:
+        if committed:
             self.event_log.info(f"job={job_id} committed in log (index {index})")
         return committed
     
