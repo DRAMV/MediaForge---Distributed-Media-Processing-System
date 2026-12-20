@@ -4,6 +4,8 @@ import json
 import logging
 import time
 import hashlib
+
+from scheduler import log_ops
 from concurrent import futures
 
 import grpc
@@ -40,10 +42,12 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
         self.dedup_keys = {}
+        self.split_jobs = {}
         self._op_handlers = {
             "ENQUEUE_JOB": self._apply_enqueue_job,
             "REQUEUE_JOB": self._apply_requeue_job,
             "JOB_DONE": self._apply_job_done,
+            "SPLIT_JOB": self._apply_split_job,
         }
         self.schedules = (
             ScheduleTable(event_log=self.event_log)
@@ -117,8 +121,37 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def _apply_job_done(self, command):
         self.store.remove(command["job_id"])
-        self.requeue_attempts.pop(command["job_id"], None)
-        self.dedup_keys.pop(command["job_id"], None)
+        self._forget_job(command["job_id"])
+
+    def _forget_job(self, job_id):
+        task_ids = [
+            task["task_id"]
+            for task in self.split_jobs.pop(job_id, [])
+        ]
+
+        for name in [job_id] + task_ids:
+            self.requeue_attempts.pop(name, None)
+
+        self.dedup_keys.pop(job_id, None)
+
+    def _apply_split_job(self, command):
+        problem = log_ops.check_split_job(command)
+
+        if problem:
+            self.event_log.warning(f"ignored SPLIT_JOB: {problem}")
+            return
+
+        job_id = command["job_id"]
+
+        if job_id in self.split_jobs:
+            return
+
+        self.split_jobs[job_id] = command["tasks"]
+
+        hook = getattr(self.store, "apply_split", None)
+
+        if hook is not None:
+            hook(command)
 
     def dedup_key_of(self, job_id):
         return self.dedup_keys.get(job_id)
@@ -166,6 +199,36 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def _apply_schedule_op(self, command):
         self.event_log.info(self.schedules.apply_op(command))
+
+    def _record_checked(self, command, check):
+        problem = check(command)
+
+        if problem:
+            raise ValueError(problem)
+
+        if self.log is None:
+            self._apply_one(command)
+            return True
+
+        return self._record_op(command)
+
+    def record_split(self, job_id, tasks):
+        command = {
+            "op": "SPLIT_JOB",
+            "job_id": job_id,
+            "tasks": tasks,
+        }
+
+        committed = self._record_checked(
+            command, log_ops.check_split_job
+        )
+
+        if committed:
+            self.event_log.info(
+                f"job={job_id} split into {len(tasks)} tasks"
+            )
+
+        return committed
 
     def record_requeue(self, job_id, attempt):
         """Tell every manager this job is being tried again."""
