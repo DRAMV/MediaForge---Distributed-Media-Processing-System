@@ -1,3 +1,9 @@
+import logging
+import scheduler.node as node_module
+import hashlib
+
+from common import config
+from protos import farm_pb2
 from scheduler.election import LEADER
 from scheduler.node import Manager
 from scheduler.replicated_log import ReplicatedLog
@@ -105,6 +111,176 @@ def test_attempt_below_one_is_refused():
         return
     raise AssertionError("expected ValueError")
 
+class ListHandler(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append(record.getMessage())
+
+
+def make_logger(name):
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    handler = ListHandler()
+    logger.handlers = [handler]
+    logger.propagate = False
+    return logger, handler
+
+
+def test_replicate_logs_committed_when_it_is_committed():
+    logger, handler = make_logger("replicate-ok")
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log, event_log=logger)
+
+    assert manager._replicate("J-1", "a.mp4", "transcode") is True
+    assert any("committed in log" in line for line in handler.lines)
+
+
+def test_replicate_says_nothing_when_there_is_no_majority():
+    logger, handler = make_logger("replicate-timeout")
+    log = ReplicatedLog("m1", total_nodes=3)
+    manager = Manager(FakeElection(), log, event_log=logger)
+
+    old_timeout = node_module.REPLICATION_TIMEOUT
+    node_module.REPLICATION_TIMEOUT = 0.2
+
+    try:
+        assert manager._replicate("J-1", "a.mp4", "transcode") is False
+    finally:
+        node_module.REPLICATION_TIMEOUT = old_timeout
+
+    assert not any("committed in log" in line for line in handler.lines)
+    
+def test_unknown_log_entries_are_ignored():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(None, log)
+
+    log.append(1, {"op": "SOMETHING_NEW", "x": 1})
+    log.append(1, "not even a dictionary")
+    log.append(1, {"op": []})
+    log.append(1, JOB)
+
+    manager.apply_committed()
+
+    assert manager.store.state("J-1") == "QUEUED"
+
+
+def test_a_failing_handler_does_not_stop_the_next_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(
+        None, log, event_log=make_logger("bad-handler")[0]
+    )
+
+    def broken(command):
+        raise RuntimeError("boom")
+
+    manager.register_op("BROKEN", broken)
+    log.append(1, {"op": "BROKEN"})
+    log.append(1, JOB)
+
+    manager.apply_committed()
+
+    assert manager.applied == 2
+    assert manager.store.state("J-1") == "QUEUED"
+
+
+def test_register_op_lets_others_handle_their_own_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(None, log)
+    seen = []
+
+    manager.register_op("PING", seen.append)
+    log.append(1, {"op": "PING", "n": 7})
+    manager.apply_committed()
+
+    assert seen == [{"op": "PING", "n": 7}]
+    
+def test_replicate_puts_the_dedup_key_in_the_log_entry():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    assert manager._replicate(
+        "J-1", "a.mp4", "transcode", dedup_key="abc:v2"
+    ) is True
+
+    assert log.entries[0]["command"]["dedup_key"] == "abc:v2"
+
+    assert manager._replicate("J-2", "b.mp4", "transcode") is True
+    assert log.entries[1]["command"]["dedup_key"] is None
+
+def test_every_manager_remembers_the_dedup_key():
+    log = ReplicatedLog("m1", total_nodes=1)
+    follower = Manager(None, log)
+
+    log.append(1, dict(JOB, dedup_key="abc:v2"))
+    follower.apply_committed()
+
+    assert follower.dedup_key_of("J-1") == "abc:v2"
+    assert follower.unfinished_claims() == [("J-1", "abc:v2")]
+
+
+def test_the_leader_remembers_the_key_even_though_it_created_the_job_first():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+
+    leader.store.create("J-1", "a.mp4", "transcode")
+    log.append(1, dict(JOB, dedup_key="abc"))
+    leader.apply_committed()
+
+    assert leader.dedup_key_of("J-1") == "abc"
+
+
+def test_no_key_means_none_and_job_done_forgets_the_key():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(None, log)
+
+    log.append(1, JOB)
+    manager.apply_committed()
+    assert manager.dedup_key_of("J-1") is None
+
+    log.append(1, dict(JOB, job_id="J-2", dedup_key="k2"))
+    manager.apply_committed()
+    assert manager.dedup_key_of("J-2") == "k2"
+
+    log.append(1, {"op": "JOB_DONE", "job_id": "J-2"})
+    manager.apply_committed()
+
+    assert manager.dedup_key_of("J-2") is None
+    assert manager.unfinished_claims() == []
+
+def test_upload_video_writes_the_dedup_key_into_the_log():
+    old_dedup = config.ENABLE_DEDUP
+    old_workers = config.WORKER_ADDRESSES
+
+    config.ENABLE_DEDUP = True
+    config.WORKER_ADDRESSES = []
+
+    try:
+        log = ReplicatedLog("m1", total_nodes=1)
+        manager = Manager(
+            FakeElection(), log,
+            event_log=make_logger("upload-key")[0]
+        )
+
+        request = farm_pb2.UploadRequest(
+            filename="a.mp4",
+            data=b"hello",
+            task_type="transcode"
+        )
+
+        reply = manager.UploadVideo(request, None)
+    finally:
+        config.ENABLE_DEDUP = old_dedup
+        config.WORKER_ADDRESSES = old_workers
+
+    assert reply.detail == "no worker available"
+
+    entry = log.entries[0]["command"]
+    assert entry["op"] == "ENQUEUE_JOB"
+    assert entry["dedup_key"] == hashlib.sha256(b"hello").hexdigest()
+
 if __name__ == "__main__":
     test_follower_creates_then_forgets_a_job()
     test_applying_twice_changes_nothing()
@@ -115,3 +291,13 @@ if __name__ == "__main__":
     test_a_manager_that_is_not_the_leader_writes_nothing()
     test_requeue_without_a_log_is_remembered_locally()
     test_attempt_below_one_is_refused()
+    test_replicate_logs_committed_when_it_is_committed()
+    test_replicate_says_nothing_when_there_is_no_majority()
+    test_unknown_log_entries_are_ignored()
+    test_a_failing_handler_does_not_stop_the_next_entries()
+    test_register_op_lets_others_handle_their_own_entries()
+    test_replicate_puts_the_dedup_key_in_the_log_entry()
+    test_every_manager_remembers_the_dedup_key()
+    test_the_leader_remembers_the_key_even_though_it_created_the_job_first()
+    test_no_key_means_none_and_job_done_forgets_the_key()
+    test_upload_video_writes_the_dedup_key_into_the_log()
