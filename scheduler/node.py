@@ -38,6 +38,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.dedup = Dedup() if config.ENABLE_DEDUP else None
         self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
+        self.dedup_keys = {}
         self._op_handlers = {
             "ENQUEUE_JOB": self._apply_enqueue_job,
             "REQUEUE_JOB": self._apply_requeue_job,
@@ -81,7 +82,6 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         except Exception:
             self.event_log.exception(f"could not apply log entry {op}")
 
-
     def _apply_enqueue_job(self, command):
         if self.store.state(command["job_id"]) is None:
             self.store.create(
@@ -90,7 +90,9 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 command["task_type"]
             )
 
-
+        key = command.get("dedup_key")
+        if key:
+            self.dedup_keys[command["job_id"]] = key
     def _apply_requeue_job(self, command):
         self.requeue_attempts[command["job_id"]] = command["attempt"]
 
@@ -98,7 +100,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
     def _apply_job_done(self, command):
         self.store.remove(command["job_id"])
         self.requeue_attempts.pop(command["job_id"], None)
+        self.dedup_keys.pop(command["job_id"], None)
 
+    def dedup_key_of(self, job_id):
+        return self.dedup_keys.get(job_id)
+
+    def unfinished_claims(self):
+        return list(self.dedup_keys.items())
+    
     def _wait_for_commit(self, index):
         """Wait until log entry `index` is committed (a majority has a copy).
 
@@ -112,13 +121,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             time.sleep(0.05)
         return False
 
-    def _replicate(self, job_id, filename, task_type):
+    def _replicate(self, job_id, filename, task_type, dedup_key=None):
         """Write the job to the log and wait until a majority has a copy."""
         index = self.log.append(self.election.term, {
             "op": "ENQUEUE_JOB",
             "job_id": job_id,
             "filename": filename,
             "task_type": task_type,
+            "dedup_key": dedup_key,
         })
         committed = self._wait_for_commit(index)
         if committed:
@@ -246,7 +256,8 @@ class Manager(farm_pb2_grpc.ManagerServicer):
               f"file={request.filename}{vers_line} bytes={len(request.data)}")
         self.store.create(job_id, request.filename, task_type)
         if self.log is not None and not self._replicate(
-                job_id, request.filename, task_type):
+                job_id, request.filename, task_type,
+                dedup_key=dedup_key):
             return self._fail_reply(
                 job_id, task_type,
                 "could not copy the job to a majority of managers",
