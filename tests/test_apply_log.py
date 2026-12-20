@@ -353,6 +353,32 @@ def test_single_manager_without_a_log_still_fires_schedules():
     job_id = manager.schedules.fired()["S-1"]["job_id"]
 
     assert manager.store.state(job_id) == "QUEUED"
+    
+def test_the_timer_thread_fires_a_due_schedule():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = manager_with_schedules(FakeElection(), log)
+
+    leader.schedules.tick_interval = 0.05
+
+    leader.schedules.schedule(
+        "S-1", time.time() + 0.1, "a.mp4", "transcode"
+    )
+
+    leader.schedules.start()
+
+    try:
+        deadline = time.time() + 3
+
+        while (
+            not leader.schedules.was_fired("S-1")
+            and time.time() < deadline
+        ):
+            time.sleep(0.05)
+
+    finally:
+        leader.schedules.stop()
+
+    assert leader.schedules.was_fired("S-1")
 
 if __name__ == "__main__":
     test_follower_creates_then_forgets_a_job()
@@ -377,3 +403,4 @@ if __name__ == "__main__":
     test_a_schedule_fires_once_and_every_manager_gets_the_job()
     test_a_follower_timer_never_fires()
     test_single_manager_without_a_log_still_fires_schedules()
+    test_the_timer_thread_fires_a_due_schedule()

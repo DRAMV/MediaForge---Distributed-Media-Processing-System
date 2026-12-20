@@ -570,6 +570,8 @@ def serve():
         manager.monitor.start()
     if config.ENABLE_LEASES and manager.leases is not None:
         manager.leases.start()
+    if manager.schedules is not None:
+        manager.schedules.start()
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:
@@ -577,6 +579,8 @@ def serve():
         manager.monitor.stop()
         if manager.leases is not None:
             manager.leases.stop()
+        if manager.schedules is not None:
+            manager.schedules.stop()
         if election:
             election.stop()
         server.stop(grace=config.GRACE_SECONDS)
