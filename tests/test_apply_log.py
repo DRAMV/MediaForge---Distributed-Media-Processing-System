@@ -149,6 +149,50 @@ def test_replicate_says_nothing_when_there_is_no_majority():
         node_module.REPLICATION_TIMEOUT = old_timeout
 
     assert not any("committed in log" in line for line in handler.lines)
+    
+def test_unknown_log_entries_are_ignored():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(None, log)
+
+    log.append(1, {"op": "SOMETHING_NEW", "x": 1})
+    log.append(1, "not even a dictionary")
+    log.append(1, {"op": []})
+    log.append(1, JOB)
+
+    manager.apply_committed()
+
+    assert manager.store.state("J-1") == "QUEUED"
+
+
+def test_a_failing_handler_does_not_stop_the_next_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(
+        None, log, event_log=make_logger("bad-handler")[0]
+    )
+
+    def broken(command):
+        raise RuntimeError("boom")
+
+    manager.register_op("BROKEN", broken)
+    log.append(1, {"op": "BROKEN"})
+    log.append(1, JOB)
+
+    manager.apply_committed()
+
+    assert manager.applied == 2
+    assert manager.store.state("J-1") == "QUEUED"
+
+
+def test_register_op_lets_others_handle_their_own_entries():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(None, log)
+    seen = []
+
+    manager.register_op("PING", seen.append)
+    log.append(1, {"op": "PING", "n": 7})
+    manager.apply_committed()
+
+    assert seen == [{"op": "PING", "n": 7}]
 
 if __name__ == "__main__":
     test_follower_creates_then_forgets_a_job()
@@ -162,3 +206,6 @@ if __name__ == "__main__":
     test_attempt_below_one_is_refused()
     test_replicate_logs_committed_when_it_is_committed()
     test_replicate_says_nothing_when_there_is_no_majority()
+    test_unknown_log_entries_are_ignored()
+    test_a_failing_handler_does_not_stop_the_next_entries()
+    test_register_op_lets_others_handle_their_own_entries()
