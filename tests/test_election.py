@@ -176,6 +176,71 @@ def test_five_managers_elect_exactly_one_leader():
     finally:
         for node in net.nodes.values():
             node.stop()
+            
+def test_two_managers_down_still_elects_a_leader():
+    net = make_cluster(FIVE)
+
+    try:
+        first = wait_for_one_leader(net)
+        old_term = first.term
+
+        other = next(
+            name for name in FIVE
+            if name != first.node_id
+        )
+
+        for name in (first.node_id, other):
+            net.down.add(name)
+            net.nodes[name].stop()
+
+        second = wait_for_one_leader(net)
+
+        assert second.node_id not in (
+            first.node_id, other
+        )
+
+        assert second.term > old_term
+
+        print("PASS three of five managers elect a new leader")
+
+    finally:
+        for node in net.nodes.values():
+            node.stop()
+
+
+def test_two_managers_alone_cannot_elect_a_leader():
+    net = make_cluster(FIVE)
+
+    try:
+        first = wait_for_one_leader(net)
+        old_term = first.term
+
+        survivors = [
+            name for name in FIVE
+            if name != first.node_id
+        ][:2]
+
+        for name in FIVE:
+            if name not in survivors:
+                net.down.add(name)
+                net.nodes[name].stop()
+
+        deadline = time.monotonic() + 2
+
+        while time.monotonic() < deadline:
+            assert leaders(net) == []
+            time.sleep(0.05)
+
+        assert any(
+            net.nodes[name].term > old_term
+            for name in survivors
+        )
+
+        print("PASS two of five managers cannot elect a leader")
+
+    finally:
+        for node in net.nodes.values():
+            node.stop()
 
 if __name__ == "__main__":
     test_one_leader_elected()
@@ -187,3 +252,5 @@ if __name__ == "__main__":
     test_heartbeats_go_out_to_all_peers_at_the_same_time()
     test_vote_requests_go_out_to_all_peers_at_the_same_time()
     test_five_managers_elect_exactly_one_leader()
+    test_two_managers_down_still_elects_a_leader()
+    test_two_managers_alone_cannot_elect_a_leader()
