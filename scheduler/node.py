@@ -585,36 +585,68 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         return farm_pb2.ReportAck(ok=accepted)
 
 class RaftService(farm_pb2_grpc.RaftServicer):
-    """The door other managers knock on: RequestVote and AppendEntries."""
+    """Receives Raft RPCs from other managers."""
 
-    def __init__(self, election, log=None, on_commit=None):
+    def __init__(self, election, log=None, on_commit=None, event_log=None):
         self.election = election
         self.log = log
         self.on_commit = on_commit
+        self.event_log = event_log or logging.getLogger("manager")
 
     def RequestVote(self, request, context):
         term, granted = self.election.handle_vote_request(
-            request.term, request.candidate_id,
-            request.last_log_index, request.last_log_term,
+            request.term,
+            request.candidate_id,
+            request.last_log_index,
+            request.last_log_term,
         )
-        return farm_pb2.VoteReply(term=term, vote_granted=granted)
+
+        return farm_pb2.VoteReply(
+            term=term,
+            vote_granted=granted
+        )
 
     def AppendEntries(self, request, context):
-        term, ok = self.election.handle_heartbeat(request.term, request.leader_id)
-        if not ok or self.log is None:
-            return farm_pb2.AppendEntriesReply(term=term, success=ok)
-
-        entries = [{"term": e.term, "command": json.loads(e.command)}
-                   for e in request.entries]
-        matched = self.log.accept(
-            request.prev_log_index, request.prev_log_term, entries
+        term, ok = self.election.handle_heartbeat(
+            request.term,
+            request.leader_id
         )
+        if not ok or self.log is None:
+            return farm_pb2.AppendEntriesReply(
+                term=term,
+                success=ok
+            )
+        entries = [
+            {
+                "term": e.term,
+                "command": json.loads(e.command)
+            }
+            for e in request.entries
+        ]
+        previous_commit = self.log.commit_index
+        matched = self.log.accept(
+            request.prev_log_index,
+            request.prev_log_term,
+            entries
+        )
+
         if matched:
             last_new = request.prev_log_index + len(entries)
-            self.log.commit_to(min(request.leader_commit, last_new))
+            self.log.commit_to(
+                min(request.leader_commit, last_new)
+            )
             if self.on_commit:
                 self.on_commit()
-        return farm_pb2.AppendEntriesReply(term=term, success=matched)
+            if entries or self.log.commit_index > previous_commit:
+                self.event_log.info(
+                    f"log: copied {len(entries)} entries, "
+                    f"now {self.log.last_index()} in log, "
+                    f"{self.log.commit_index} committed"
+                )
+        return farm_pb2.AppendEntriesReply(
+            term=term,
+            success=matched
+        )
 
 
 class GrpcTransport:
@@ -721,7 +753,7 @@ def serve():
     manager = Manager(election, log, event_log)
     if election:
         farm_pb2_grpc.add_RaftServicer_to_server(
-            RaftService(election, log, manager.apply_committed), server
+            RaftService(election, log, manager.apply_committed, event_log=event_log), server
         )
     farm_pb2_grpc.add_ManagerServicer_to_server(manager, server)
     server.add_insecure_port(f"[::]:{config.MANAGER_PORT}")
