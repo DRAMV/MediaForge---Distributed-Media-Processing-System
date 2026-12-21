@@ -393,3 +393,45 @@ pip/apt downloads. Check what is cached with `docker system df`.
 | Every upload says `NOT_LEADER` | You are hitting an HA follower; upload to the node that logged `became LEADER` |
 | Results over ~64 MiB | gRPC limit `FARM_MAX_MSG=67108864`; use a smaller file |
 | `python -m scheduler.node --help` starts a server | No argparse on manager/worker; config is env-only |
+
+## Measuring fault 1 and fault 4 (M2)
+
+Measurements are saved in metrics/results.csv.
+
+The CSV columns are:
+
+fault_id,metric,value,unit,run_id,timestamp
+
+### Fault 1 - Leader election time
+
+Start the five-manager HA stack and allow a leader to be elected.
+
+To perform ten experiments:
+
+```bash
+./faults/measure_election.sh 10
+```
+
+Each experiment stops the selected leader, measures the
+election duration and restarts the stopped manager.
+
+### Fault 4 - Follower log catch-up
+
+Stop a follower:
+
+```bash
+docker compose --profile ha stop manager-3
+```
+
+Submit several jobs using the current leader's address.
+Wait for the jobs to finish before restarting the follower.
+
+```bash
+./faults/restart_node.sh manager-3
+```
+
+The script records the received entries and the elapsed time
+until local commit completion.
+
+Use a dedicated test cluster for these experiments.
+Raw fault events are recorded in results/fault_events.log.
