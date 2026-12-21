@@ -4,6 +4,8 @@ import json
 import logging
 import time
 import hashlib
+
+from scheduler import log_ops
 from concurrent import futures
 
 import grpc
@@ -20,6 +22,7 @@ from scheduler.state_store import JobStore
 from scheduler.leases import LeaseTable
 from scheduler.dedup import Dedup, DONE
 from scheduler.versions import VersionTable
+from scheduler.scheduled_jobs import ScheduleTable
 
 REPLICATION_TIMEOUT = 5.0   # seconds to wait for a majority to copy a job
 
@@ -38,6 +41,35 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.dedup = Dedup() if config.ENABLE_DEDUP else None
         self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
+        self.dedup_keys = {}
+        self.split_jobs = {}
+        self.done_tasks = set()
+        self.failed_tasks = {}
+        self._op_handlers = {
+            "ENQUEUE_JOB": self._apply_enqueue_job,
+            "REQUEUE_JOB": self._apply_requeue_job,
+            "JOB_DONE": self._apply_job_done,
+            "SPLIT_JOB": self._apply_split_job,
+            "TASK_DONE": self._apply_task_done,
+            "TASK_FAILED": self._apply_task_failed,
+        }
+        self.schedules = (
+            ScheduleTable(event_log=self.event_log)
+            if config.ENABLE_SCHEDULES else None
+        )
+        if self.schedules is not None:
+            if self.log is not None:
+                self.schedules.record_op = self._record_op
+
+            self.schedules.enqueue = self.store.create
+
+            self.schedules.is_leader = (
+                lambda: self.election is None
+                or self.election.state == LEADER
+            )
+
+            self.register_op("SCHEDULE", self._apply_schedule_op)
+            self.register_op("FIRE_SCHEDULE", self._apply_schedule_op)
 
     def _worker_is_dead(self, address):
         """True when the heartbeat monitor says the worker at this address is DEAD."""
@@ -45,29 +77,101 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         return any(worker_id == host and state == DEAD
                    for worker_id, state, _ in self.monitor.snapshot())
 
+    def register_op(self, op_name, handler):
+        """Register a handler for a replicated log operation."""
+        self._op_handlers[op_name] = handler
+
+
     def apply_committed(self):
-        """Copy newly committed log entries into this manager's own JobStore."""
+        """Apply newly committed log entries using their handlers."""
         if self.log is None:
             return
         with self._apply_lock:
             while self.applied < self.log.commit_index:
                 self.applied += 1
                 command = self.log.entries[self.applied - 1]["command"]
-                if (command.get("op") == "ENQUEUE_JOB"
-                        and self.store.state(command["job_id"]) is None):
-                    self.store.create(
-                        command["job_id"], command["filename"], command["task_type"]
-                    )
-                elif command.get("op") == "REQUEUE_JOB":
-                    self.requeue_attempts[command["job_id"]] = command["attempt"]
-                elif command.get("op") == "JOB_DONE":
-                    self.store.remove(command["job_id"])
-                    self.requeue_attempts.pop(command["job_id"], None)
+                self._apply_one(command)
 
+
+    def _apply_one(self, command):
+        """Apply a single log entry."""
+        if not isinstance(command, dict):
+            return
+        op = command.get("op")
+        if not isinstance(op, str):
+            return
+        handler = self._op_handlers.get(op)
+        if handler is None:
+            return
+        try:
+            handler(command)
+        except Exception:
+            self.event_log.exception(f"could not apply log entry {op}")
+
+    def _apply_enqueue_job(self, command):
+        if self.store.state(command["job_id"]) is None:
+            self.store.create(
+                command["job_id"],
+                command["filename"],
+                command["task_type"]
+            )
+
+        key = command.get("dedup_key")
+        if key:
+            self.dedup_keys[command["job_id"]] = key
+
+    def _apply_requeue_job(self, command):
+        name = command.get("task_id") or command["job_id"]
+
+        self.requeue_attempts[name] = max(
+            self.current_attempt(name),
+            command["attempt"]
+        )
+
+    def _apply_job_done(self, command):
+        self.store.remove(command["job_id"])
+        self._forget_job(command["job_id"])
+
+    def _forget_job(self, job_id):
+        task_ids = [
+            task["task_id"]
+            for task in self.split_jobs.pop(job_id, [])
+        ]
+        for name in [job_id] + task_ids:
+            self.requeue_attempts.pop(name, None)
+            self.done_tasks.discard(name)
+            self.failed_tasks.pop(name, None)
+        self.dedup_keys.pop(job_id, None)
+
+    def _apply_split_job(self, command):
+        problem = log_ops.check_split_job(command)
+
+        if problem:
+            self.event_log.warning(f"ignored SPLIT_JOB: {problem}")
+            return
+
+        job_id = command["job_id"]
+
+        if job_id in self.split_jobs:
+            return
+
+        self.split_jobs[job_id] = command["tasks"]
+
+        hook = getattr(self.store, "apply_split", None)
+
+        if hook is not None:
+            hook(command)
+
+    def dedup_key_of(self, job_id):
+        return self.dedup_keys.get(job_id)
+
+    def unfinished_claims(self):
+        return list(self.dedup_keys.items())
+    
     def _wait_for_commit(self, index):
-        """Wait until log entry 'index' is committed .
-        
-        Retunrs true if it was committed, False if the timeout expired.
+        """Wait until log entry `index` is committed (a majority has a copy).
+
+        Returns True if it was committed, False if the timeout expired.
         """
         end = time.time() + REPLICATION_TIMEOUT
         while time.time() < end:
@@ -76,44 +180,174 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 return True
             time.sleep(0.05)
         return False
-    
-    def _replicate(self, job_id, filename, task_type):
+
+    def _replicate(self, job_id, filename, task_type, dedup_key=None):
         """Write the job to the log and wait until a majority has a copy."""
         index = self.log.append(self.election.term, {
             "op": "ENQUEUE_JOB",
             "job_id": job_id,
             "filename": filename,
             "task_type": task_type,
-        })
-        committed = self._wait_for_commit(index)
-        if not committed:
-            self.event_log.info(f"job={job_id} committed in log (index {index})")
-        return committed
-    
-    def record_requeue(self, job_id, attempt):
-        """Leader: tell every manager this job is being tried again.
-
-        `attempt` is the new attempt number (the first try is 1, so the
-        first requeue is 2). Returns True once a majority has the record.
-        """
-        if attempt < 1:
-            raise ValueError("attempt must be at least 1")
-        if self.log is None:                     # single manager, no log
-            self.requeue_attempts[job_id] = attempt
-            return True
-        if self.election is not None and self.election.state != LEADER:
-            return False                         # only the leader writes to the log
-        index = self.log.append(self.election.term, {
-            "op": "REQUEUE_JOB",
-            "job_id": job_id,
-            "attempt": attempt,
+            "dedup_key": dedup_key,
         })
         committed = self._wait_for_commit(index)
         if committed:
-            self.event_log.info(f"job={job_id} requeued, attempt {attempt} "
-                                f"committed in log (index {index})")
+            self.event_log.info(f"job={job_id} committed in log (index {index})")
         return committed
 
+    def _record_op(self, command):
+        """Write an operation into the leader's replicated log."""
+        if self.log is None or self.election is None:
+            return False
+
+        if self.election.state != LEADER:
+            return False
+
+        index = self.log.append(self.election.term, command)
+        return self._wait_for_commit(index)
+
+    def _apply_schedule_op(self, command):
+        self.event_log.info(self.schedules.apply_op(command))
+
+    def _task_entry_is_current(self, command):
+        problem = log_ops.check_task_op(command)
+
+        if problem:
+            self.event_log.warning(
+                f"ignored {command.get('op')}: {problem}"
+            )
+            return False
+
+        task_id = command["task_id"]
+        attempt = command["attempt"]
+
+        if attempt != self.current_attempt(task_id):
+            self.event_log.info(
+                f"ignored stale {command['op']} for {task_id}: "
+                f"attempt {attempt}, "
+                f"current {self.current_attempt(task_id)}"
+            )
+            return False
+
+        return True
+
+    def _apply_task_done(self, command):
+        if not self._task_entry_is_current(command):
+            return
+
+        task_id = command["task_id"]
+
+        if task_id in self.done_tasks or task_id in self.failed_tasks:
+            return
+
+        self.done_tasks.add(task_id)
+
+        hook = getattr(self.store, "apply_task_done", None)
+
+        if hook is not None:
+            hook(command)
+
+    def _apply_task_failed(self, command):
+        if not self._task_entry_is_current(command):
+            return
+
+        task_id = command["task_id"]
+
+        if task_id in self.done_tasks or task_id in self.failed_tasks:
+            return
+
+        self.failed_tasks[task_id] = command.get("reason", "")
+
+        hook = getattr(self.store, "apply_task_failed", None)
+
+        if hook is not None:
+            hook(command)
+
+    def record_task_done(self, job_id, task_id, attempt):
+        command = {
+            "op": "TASK_DONE",
+            "job_id": job_id,
+            "task_id": task_id,
+            "attempt": attempt,
+        }
+
+        return self._record_checked(
+            command, log_ops.check_task_op
+        )
+
+    def record_task_failed(self, job_id, task_id, attempt, reason=""):
+        command = {
+            "op": "TASK_FAILED",
+            "job_id": job_id,
+            "task_id": task_id,
+            "attempt": attempt,
+            "reason": reason,
+        }
+
+        return self._record_checked(
+            command, log_ops.check_task_op
+        )
+
+    def _record_checked(self, command, check):
+        problem = check(command)
+
+        if problem:
+            raise ValueError(problem)
+
+        if self.log is None:
+            self._apply_one(command)
+            return True
+
+        return self._record_op(command)
+
+    def record_split(self, job_id, tasks):
+        command = {
+            "op": "SPLIT_JOB",
+            "job_id": job_id,
+            "tasks": tasks,
+        }
+
+        committed = self._record_checked(
+            command, log_ops.check_split_job
+        )
+
+        if committed:
+            self.event_log.info(
+                f"job={job_id} split into {len(tasks)} tasks"
+            )
+
+        return committed
+
+    def record_requeue(self, job_id, attempt, task_id=None):
+        if attempt < 1:
+            raise ValueError("attempt must be at least 1")
+
+        command = {
+            "op": "REQUEUE_JOB",
+            "job_id": job_id,
+            "attempt": attempt,
+        }
+
+        if task_id:
+            command["task_id"] = task_id
+
+        if self.log is None:
+            self._apply_one(command)
+            return True
+
+        committed = self._record_op(command)
+
+        if committed:
+            self.event_log.info(
+                f"{task_id or job_id} requeued, attempt {attempt} "
+                f"committed in log"
+            )
+
+        return committed
+
+    def current_attempt(self, name):
+        return self.requeue_attempts.get(name, 1)
+    
     def _pick_task(self, request):
         if request.task_type:
             return request.task_type
@@ -211,7 +445,8 @@ class Manager(farm_pb2_grpc.ManagerServicer):
               f"file={request.filename}{vers_line} bytes={len(request.data)}")
         self.store.create(job_id, request.filename, task_type)
         if self.log is not None and not self._replicate(
-                job_id, request.filename, task_type):
+                job_id, request.filename, task_type,
+                dedup_key=dedup_key):
             return self._fail_reply(
                 job_id, task_type,
                 "could not copy the job to a majority of managers",
@@ -498,6 +733,8 @@ def serve():
         manager.monitor.start()
     if config.ENABLE_LEASES and manager.leases is not None:
         manager.leases.start()
+    if manager.schedules is not None:
+        manager.schedules.start()
     try:
         server.wait_for_termination()
     except KeyboardInterrupt:
@@ -505,6 +742,8 @@ def serve():
         manager.monitor.stop()
         if manager.leases is not None:
             manager.leases.stop()
+        if manager.schedules is not None:
+            manager.schedules.stop()
         if election:
             election.stop()
         server.stop(grace=config.GRACE_SECONDS)
