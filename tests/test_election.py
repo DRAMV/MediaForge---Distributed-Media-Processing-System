@@ -155,6 +155,27 @@ def test_vote_requests_go_out_to_all_peers_at_the_same_time():
     assert len(transport.answered) == 4
     assert node.state == LEADER
     print("PASS vote requests are sent in parallel")
+    
+FIVE = ("m1", "m2", "m3", "m4", "m5")
+
+
+def test_five_managers_elect_exactly_one_leader():
+    net = make_cluster(FIVE)
+
+    try:
+        leader = wait_for_one_leader(net)
+
+        deadline = time.monotonic() + 1
+
+        while time.monotonic() < deadline:
+            assert leaders(net) == [leader]
+            time.sleep(0.05)
+
+        print("PASS five managers elect exactly one leader")
+
+    finally:
+        for node in net.nodes.values():
+            node.stop()
 
 if __name__ == "__main__":
     test_one_leader_elected()
@@ -165,3 +186,4 @@ if __name__ == "__main__":
     test_vote_requests_go_out_to_all_peers_at_the_same_time()
     test_heartbeats_go_out_to_all_peers_at_the_same_time()
     test_vote_requests_go_out_to_all_peers_at_the_same_time()
+    test_five_managers_elect_exactly_one_leader()
