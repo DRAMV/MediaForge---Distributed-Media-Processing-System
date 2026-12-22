@@ -294,23 +294,18 @@ def test_job_done_forgets_finished_and_failed_tasks():
 def test_ready_tasks_follow_the_log():
     log = ReplicatedLog("m1", total_nodes=1)
     manager = Manager(FakeElection(), log)
-
     assert manager.ready_tasks("J-1") == []
-
     manager.record_split("J-1", split())
-
     assert manager.ready_tasks("J-1") == [
         "J-1.seg1", "J-1.seg2"
     ]
 
     manager.record_task_done("J-1", "J-1.seg1", 1)
-
     assert manager.ready_tasks("J-1") == [
         "J-1.seg2"
     ]
 
     manager.record_task_done("J-1", "J-1.seg2", 1)
-
     assert manager.ready_tasks("J-1") == [
         "J-1.merge"
     ]
@@ -319,11 +314,8 @@ def test_ready_tasks_follow_the_log():
 def test_a_stale_answer_does_not_unlock_the_merge():
     log = ReplicatedLog("m1", total_nodes=1)
     manager = Manager(FakeElection(), log)
-
     manager.record_split("J-1", split())
-
     manager.record_task_done("J-1", "J-1.seg1", 1)
-
     manager.record_requeue(
         "J-1",
         2,
@@ -339,6 +331,63 @@ def test_a_stale_answer_does_not_unlock_the_merge():
     assert manager.ready_tasks("J-1") == [
         "J-1.seg2"
     ]
+
+def test_the_whole_pipeline_in_log_order_on_every_manager():
+    log = ReplicatedLog("m1", total_nodes=1)
+    leader = Manager(FakeElection(), log)
+    follower = Manager(None, log)
+
+    tasks = split() + [
+        {
+            "task_id": "J-1.publish",
+            "kind": "publish",
+            "depends_on": ["J-1.merge"]
+        }
+    ]
+
+    leader.record_split("J-1", tasks)
+    leader.record_task_done(
+        "J-1", "J-1.seg1", 1
+    )
+
+    leader.record_requeue(
+        "J-1", 2, task_id="J-1.seg2"
+    )
+
+    # Old attempt: ignored.
+    leader.record_task_done(
+        "J-1", "J-1.seg2", 1
+    )
+
+    assert leader.ready_tasks("J-1") == [
+        "J-1.seg2"
+    ]
+
+    # Current attempt: accepted.
+    leader.record_task_done(
+        "J-1", "J-1.seg2", 2
+    )
+
+    assert leader.ready_tasks("J-1") == [
+        "J-1.merge"
+    ]
+
+    leader.record_task_done(
+        "J-1", "J-1.merge", 1
+    )
+
+    follower.apply_committed()
+    for manager in (leader, follower):
+
+        assert manager.ready_tasks("J-1") == [
+            "J-1.publish"
+        ]
+
+        assert manager.done_tasks == {
+            "J-1.seg1",
+            "J-1.seg2",
+            "J-1.merge"
+        }
 
 if __name__ == "__main__":
     test_split_reaches_every_manager()
@@ -361,3 +410,4 @@ if __name__ == "__main__":
     test_job_done_forgets_finished_and_failed_tasks()
     test_ready_tasks_follow_the_log()
     test_a_stale_answer_does_not_unlock_the_merge()
+    test_the_whole_pipeline_in_log_order_on_every_manager()
