@@ -17,7 +17,7 @@ from protos import farm_pb2, farm_pb2_grpc
 from scheduler.election import ElectionNode, LEADER
 from scheduler.heartbeats import DEAD, HeartbeatMonitor
 from scheduler.replicated_log import ReplicatedLog
-from scheduler.scheduler_core import SchedulerCore
+from scheduler.scheduler_core import SchedulerCore, ready_task_ids
 from scheduler.state_store import JobStore
 from scheduler.leases import LeaseTable
 from scheduler.dedup import Dedup, DONE
@@ -344,6 +344,17 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             )
 
         return committed
+
+    def ready_tasks(self, job_id):
+        """Return tasks whose committed dependencies are complete."""
+
+        tasks = self.split_jobs.get(job_id, [])
+
+        return ready_task_ids(
+            tasks,
+            self.done_tasks,
+            self.failed_tasks
+        )
 
     def current_attempt(self, name):
         return self.requeue_attempts.get(name, 1)

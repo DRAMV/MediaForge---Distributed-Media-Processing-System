@@ -291,6 +291,55 @@ def test_job_done_forgets_finished_and_failed_tasks():
     assert manager.done_tasks == set()
     assert manager.failed_tasks == {}
 
+def test_ready_tasks_follow_the_log():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    assert manager.ready_tasks("J-1") == []
+
+    manager.record_split("J-1", split())
+
+    assert manager.ready_tasks("J-1") == [
+        "J-1.seg1", "J-1.seg2"
+    ]
+
+    manager.record_task_done("J-1", "J-1.seg1", 1)
+
+    assert manager.ready_tasks("J-1") == [
+        "J-1.seg2"
+    ]
+
+    manager.record_task_done("J-1", "J-1.seg2", 1)
+
+    assert manager.ready_tasks("J-1") == [
+        "J-1.merge"
+    ]
+
+
+def test_a_stale_answer_does_not_unlock_the_merge():
+    log = ReplicatedLog("m1", total_nodes=1)
+    manager = Manager(FakeElection(), log)
+
+    manager.record_split("J-1", split())
+
+    manager.record_task_done("J-1", "J-1.seg1", 1)
+
+    manager.record_requeue(
+        "J-1",
+        2,
+        task_id="J-1.seg2"
+    )
+
+    manager.record_task_done(
+        "J-1",
+        "J-1.seg2",
+        1
+    )
+
+    assert manager.ready_tasks("J-1") == [
+        "J-1.seg2"
+    ]
+
 if __name__ == "__main__":
     test_split_reaches_every_manager()
     test_the_first_split_for_a_job_wins()
@@ -310,3 +359,5 @@ if __name__ == "__main__":
     test_a_non_leader_writes_no_task_entries()
     test_the_store_hooks_are_called_for_task_entries()
     test_job_done_forgets_finished_and_failed_tasks()
+    test_ready_tasks_follow_the_log()
+    test_a_stale_answer_does_not_unlock_the_merge()
