@@ -25,3 +25,24 @@ class SchedulerCore:
         healthy = [w for w in ordered if not self.is_dead(w)]
         dead = [w for w in ordered if self.is_dead(w)]
         return healthy + dead
+    
+def ready_task_ids(tasks, done_ids, failed_ids=()):
+    """Return tasks whose dependencies have completed successfully."""
+
+    failed = set(failed_ids)
+    done = set(done_ids) - failed
+
+    ready = []
+
+    for task in tasks:
+        task_id = task["task_id"]
+
+        if task_id in done or task_id in failed:
+            continue
+
+        dependencies = task.get("depends_on", [])
+
+        if all(dependency in done for dependency in dependencies):
+            ready.append(task_id)
+
+    return ready
