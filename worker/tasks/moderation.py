@@ -1,6 +1,8 @@
 import json
 import math
+import os
 import pathlib
+import random
 import shutil
 import subprocess
 import tempfile
@@ -8,8 +10,64 @@ import threading
 
 from common import config
 
-_classifier = None 
+_classifier = None
 _classifier_lock = threading.Lock()
+_fail_rng_lock = threading.Lock()
+_fail_rng = None
+_fail_rng_seed = None
+
+
+def _content_fail_rate():
+    """Return configured FARM_CONTENT_FAIL_RATE in [0.0, 1.0] (default 0.0)."""
+    raw = os.environ.get("FARM_CONTENT_FAIL_RATE", "0").strip()
+    if not raw:
+        return 0.0
+    try:
+        rate = float(raw)
+    except ValueError as exc:
+        raise ValueError(
+            f"FARM_CONTENT_FAIL_RATE must be a number between 0 and 1 (got {raw!r})"
+        ) from exc
+    if not math.isfinite(rate) or not 0.0 <= rate <= 1.0:
+        raise ValueError("FARM_CONTENT_FAIL_RATE must be between 0 and 1")
+    return rate
+
+
+def _get_fail_rng():
+    global _fail_rng, _fail_rng_seed
+    raw_seed = os.environ.get("FARM_CONTENT_FAIL_SEED", "").strip()
+    seed = int(raw_seed) if raw_seed else None
+    if _fail_rng is None or seed != _fail_rng_seed:
+        _fail_rng_seed = seed
+        _fail_rng = random.Random(seed)
+    return _fail_rng
+
+
+def _maybe_inject_content_failure(job, rate=None, rng=None):
+    """Simulate a moderation content failure according to FARM_CONTENT_FAIL_RATE.
+
+    When disabled (rate == 0), this is a no-op and normal moderation runs unchanged.
+    When triggered, raises RuntimeError so worker/worker.py reports the failure
+    through the existing failure path for M3's retry mechanism to handle.
+    """
+    effective_rate = _content_fail_rate() if rate is None else rate
+    if not math.isfinite(effective_rate) or not 0.0 <= effective_rate <= 1.0:
+        raise ValueError("FARM_CONTENT_FAIL_RATE must be between 0 and 1")
+    if effective_rate <= 0.0:
+        return
+
+    if rng is not None:
+        roll = rng.random()
+    else:
+        with _fail_rng_lock:
+            roll = _get_fail_rng().random()
+
+    if roll < effective_rate:
+        job_id = getattr(job, "job_id", "unknown")
+        raise RuntimeError(
+            f"Simulated moderation content failure for job={job_id} "
+            f"(FARM_CONTENT_FAIL_RATE={effective_rate:g})"
+        )
 
 def _get_classifier():
     global _classifier 
@@ -33,6 +91,8 @@ def warmup():
 
 
 def run(job):
+    _maybe_inject_content_failure(job)
+
     from PIL import Image
 
     ffmpeg = shutil.which("ffmpeg")
