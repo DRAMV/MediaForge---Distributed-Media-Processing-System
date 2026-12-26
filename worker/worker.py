@@ -7,6 +7,7 @@ from concurrent import futures
 from protos import farm_pb2, farm_pb2_grpc
 from worker.processor import process_job, TASKS
 from worker.manager_client import report_result
+from worker.fault_injection import CrashInjector
 
 from common import config
 from common.clock import LamportClock
@@ -24,6 +25,7 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
         self.status = status
         self.clock = LamportClock(owner=config.WORKER_ID)
         self._hb_stop = threading.Event()
+        self.injector = CrashInjector.from_env(expected_seconds=config.PROCESS_SECONDS)
     
     def SubmitJob(self, request, context):
         task_type = request.task_type or config.DEFAULT_TASK
@@ -60,6 +62,7 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
         )
 
         processing_failed = False
+        crash_timer = self.injector.arm(job.job_id)   # FARM_FAIL_RATE: maybe die mid-task
 
         try:
             data, detail = process_job(job)
@@ -70,6 +73,9 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
             processing_failed = True
             data = b""
             detail = f"FAILED: {type(error).__name__}: {error}"
+
+        finally:
+            self.injector.disarm(crash_timer)
 
         report_lamport = self.clock.send() if config.ENABLE_CLOCKS else 0
         if config.ENABLE_CLOCKS:
@@ -155,11 +161,9 @@ def serve():
             options=config.CHANNEL_OPTIONS,
         )
 
-        farm_pb2_grpc.add_WorkerServicer_to_server(
-            WorkerService(pool, status),
-            server,
-        )
-
+        service = WorkerService(pool, status)
+        farm_pb2_grpc.add_WorkerServicer_to_server(service, server)
+        
         bound_port = server.add_insecure_port(
             f"[::]:{config.WORKER_PORT}"
         )
@@ -170,8 +174,6 @@ def serve():
             )
 
         page = start_status_server(status, config.STATUS_PORT)
-        service = WorkerService(pool, status)
-        farm_pb2_grpc.add_WorkerServicer_to_server(service, server)
 
         try:
             server.start()
