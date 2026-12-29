@@ -100,6 +100,29 @@ def test_background_thread_marks_dead_and_stops():
     m.stop()
     assert m._thread is None
 
+# log lines (the measurement script reads these) 
+
+class Recorder:
+    """Stands in for the manager's logger."""
+    def __init__(self):
+        self.lines = []
+
+    def info(self, message):
+        self.lines.append(message)
+
+    warning = info
+
+
+def test_alive_dead_and_revived_lines_are_logged():
+    rec = Recorder()
+    clock, m = make(event_log=rec)
+    m.record_heartbeat("w1"); clock.advance(16); m.check(); m.record_heartbeat("w1")
+    assert rec.lines == [
+        "worker w1 ALIVE (first heartbeat)",
+        "worker w1 DEAD (silent 16.0s)",
+        "worker w1 REVIVED",
+    ]
+
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):

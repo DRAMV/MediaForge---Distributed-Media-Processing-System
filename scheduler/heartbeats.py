@@ -11,37 +11,48 @@ DEAD = "DEAD"
 
 
 class HeartbeatMonitor:
-    def __init__(self, dead_after=None, check_interval=1.0, clock=None, on_dead=None):
+    def __init__(self, dead_after=None, check_interval=1.0, clock=None, on_dead=None, event_log=None):
         self._lock = threading.Lock()
         self._last_seen = {}
         self._state = {}
         self.dead_after = config.DEAD_AFTER_SILENCE if dead_after is None else dead_after
         self._clock = time.monotonic if clock is None else clock
         self._on_dead = on_dead
+        self._log = log if event_log is None else event_log
         self._check_interval = check_interval
         self._stop = threading.Event()
         self._thread = None
 
     def record_heartbeat(self, worker_id):
+        # True if this beat revived a worker that was DEAD.
         with self._lock:
-            was_dead = self._state.get(worker_id) == DEAD
+            previous = self._state.get(worker_id)
             self._last_seen[worker_id] = self._clock()
             self._state[worker_id] = ALIVE
-            return was_dead
+        # lock released: logging may take other locks
+        was_dead = previous == DEAD
+        if previous is None:
+            self._log.info(f"worker {worker_id} ALIVE (first heartbeat)")
+        elif was_dead:
+            self._log.info(f"worker {worker_id} REVIVED")
+        return was_dead
 
     def check(self):
-        newly_dead =[]
+        # One scan. Returns worker_ids newly declared DEAD in this scan.
+        newly_dead = []
+        silence = {}
         with self._lock:
             now = self._clock()
             for worker_id, last in self._last_seen.items():
-                if (self._state[worker_id] == ALIVE) and (now-last > self.dead_after):
+                if self._state[worker_id] == ALIVE and now - last > self.dead_after:
                     self._state[worker_id] = DEAD
                     newly_dead.append(worker_id)
-
-        if self._on_dead is not None:
-            for worker_id in newly_dead:
+                    silence[worker_id] = now - last
+        # lock released: callbacks may take other locks (leases) safely
+        for worker_id in newly_dead:
+            self._log.warning(f"worker {worker_id} DEAD (silent {silence[worker_id]:.1f}s)")
+            if self._on_dead is not None:
                 self._on_dead(worker_id)
-
         return newly_dead
 
     def alive_workers(self):
