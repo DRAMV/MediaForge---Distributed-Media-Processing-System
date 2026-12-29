@@ -88,6 +88,7 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
                 job.job_id,
                 data, detail,
                 report_lamport,
+                attempt=job.attempt,
             )
 
             if not accepted:
