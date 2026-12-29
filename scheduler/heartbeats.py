@@ -11,13 +11,18 @@ DEAD = "DEAD"
 
 
 class HeartbeatMonitor:
-    def __init__(self, dead_after=None, check_interval=1.0, clock=None, on_dead=None, event_log=None):
+    # on_dead(worker_id) - a worker went silent for longer than dead_after
+    # on_revive(worker_id) - a worker that was DEAD sent a heartbeat again
+    # event_log - logger for the DEAD / REVIVED lines (pass the manager's logger)
+    def __init__(self, dead_after=None, check_interval=1.0, clock=None,
+                 on_dead=None, on_revive=None, event_log=None):
         self._lock = threading.Lock()
         self._last_seen = {}
         self._state = {}
         self.dead_after = config.DEAD_AFTER_SILENCE if dead_after is None else dead_after
         self._clock = time.monotonic if clock is None else clock
         self._on_dead = on_dead
+        self._on_revive = on_revive
         self._log = log if event_log is None else event_log
         self._check_interval = check_interval
         self._stop = threading.Event()
@@ -29,12 +34,13 @@ class HeartbeatMonitor:
             previous = self._state.get(worker_id)
             self._last_seen[worker_id] = self._clock()
             self._state[worker_id] = ALIVE
-        # lock released: logging may take other locks
+        # lock released: logging and callbacks may take other locks
         was_dead = previous == DEAD
         if previous is None:
             self._log.info(f"worker {worker_id} ALIVE (first heartbeat)")
         elif was_dead:
             self._log.info(f"worker {worker_id} REVIVED")
+            self._call(self._on_revive, worker_id)
         return was_dead
 
     def check(self):
@@ -51,9 +57,18 @@ class HeartbeatMonitor:
         # lock released: callbacks may take other locks (leases) safely
         for worker_id in newly_dead:
             self._log.warning(f"worker {worker_id} DEAD (silent {silence[worker_id]:.1f}s)")
-            if self._on_dead is not None:
-                self._on_dead(worker_id)
+            self._call(self._on_dead, worker_id)
         return newly_dead
+
+    @staticmethod
+    def _call(hook, worker_id):
+        # one failing hook must not stop the hooks for the other workers
+        if hook is None:
+            return
+        try:
+            hook(worker_id)
+        except Exception:
+            log.exception("heartbeat hook %s failed", getattr(hook, "__name__", hook))
 
     def alive_workers(self):
         with self._lock:
@@ -65,7 +80,7 @@ class HeartbeatMonitor:
         with self._lock:
             now = self._clock()
             wall = time.time()
-            return [(worker_id, self._state[worker_id], wall-(now-last)) 
+            return [(worker_id, self._state[worker_id], wall - (now - last))
                     for worker_id, last in self._last_seen.items()]
 
     def start(self):

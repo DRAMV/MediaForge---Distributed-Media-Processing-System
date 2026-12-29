@@ -123,6 +123,39 @@ def test_alive_dead_and_revived_lines_are_logged():
         "worker w1 REVIVED",
     ]
 
+# hooks 
+
+def test_a_failing_on_dead_hook_does_not_skip_other_workers():
+    seen = []
+
+    def hook(worker_id):
+        seen.append(worker_id)
+        raise RuntimeError("boom")
+
+    clock, m = make(on_dead=hook)
+    m.record_heartbeat("w1"); m.record_heartbeat("w2"); clock.advance(16)
+    m.check()
+    assert sorted(seen) == ["w1", "w2"]
+
+
+def test_on_revive_fires_only_for_a_dead_worker():
+    revived = []
+    clock, m = make(on_revive=revived.append)
+    m.record_heartbeat("w1"); m.record_heartbeat("w1") # normal beats: no revive
+    assert revived == []
+    clock.advance(16); m.check()
+    m.record_heartbeat("w1") # comes back
+    m.record_heartbeat("w1") # normal again
+    assert revived == ["w1"]
+
+
+def test_a_worker_can_die_and_revive_repeatedly():
+    dead, revived = [], []
+    clock, m = make(on_dead=dead.append, on_revive=revived.append)
+    for _ in range(3):
+        m.record_heartbeat("w1"); clock.advance(16); m.check()
+    m.record_heartbeat("w1")
+    assert dead == ["w1"] * 3 and revived == ["w1"] * 3 # dies in rounds 1-3, revived in rounds 2, 3 and at the end
 
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
