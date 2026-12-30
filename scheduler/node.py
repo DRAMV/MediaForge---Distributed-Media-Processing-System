@@ -358,7 +358,57 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def current_attempt(self, name):
         return self.requeue_attempts.get(name, 1)
-    
+
+    def _dispatch(self, job_id, data, filename, task_type, attempt=1):
+        for worker_address in self.scheduler.order():
+            self.store.assign(job_id, worker_address)
+
+            event(self.event_log, "H3",
+                f"scheduling job={job_id} -> worker at {worker_address}")
+
+            job = farm_pb2.Job(
+                job_id=job_id,
+                filename=filename,
+                data=data,
+                task_type=task_type,
+                lamport=self.clock.send() if config.ENABLE_CLOCKS else 0,
+                attempt=attempt,
+            )
+
+            try:
+                with grpc.insecure_channel(
+                    worker_address, options=config.CHANNEL_OPTIONS
+                ) as channel:
+                    worker = farm_pb2_grpc.WorkerStub(channel)
+                    ack = worker.SubmitJob(
+                        job, timeout=config.WORKER_ACK_TIMEOUT
+                    )
+
+            except grpc.RpcError as error:
+                self.event_log.info(
+                    f"worker {worker_address} unavailable "
+                    f"({error.code().name}) - trying next"
+                )
+                continue
+
+            if ack.accepted:
+                if config.ENABLE_CLOCKS:
+                    self.event_log.info(
+                        f"clock job={job_id} sent lamport={job.lamport} "
+                        f"ack lamport={ack.lamport}"
+                    )
+
+                if self.leases is not None:
+                    self.leases.grant(job_id, ack.worker_id)
+
+                return ack
+
+            self.event_log.info(
+                f"worker {worker_address} refused job={job_id} - trying next"
+            )
+
+        return None
+
     def _pick_task(self, request):
         if request.task_type:
             return request.task_type
@@ -469,43 +519,13 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             self.versions.accept(request.filename, request.version,
                                  (request.lamport, request.client_id), job_id)
             
-        ack = None
-        for worker_address in self.scheduler.order():
-            self.store.assign(job_id, worker_address)
-            event(self.event_log, "H3",
-                  f"scheduling job={job_id} -> worker at {worker_address}")
-            job = farm_pb2.Job(
-                job_id=job_id,
-                filename=request.filename,
-                data=request.data,
-                task_type=task_type,
-                lamport=self.clock.send() if config.ENABLE_CLOCKS else 0,
-            )
-            try:
-                with grpc.insecure_channel(
-                    worker_address, options=config.CHANNEL_OPTIONS
-                ) as channel:
-                    worker = farm_pb2_grpc.WorkerStub(channel)
-                    ack = worker.SubmitJob(job, timeout=config.WORKER_ACK_TIMEOUT)
-            except grpc.RpcError as error:
-                self.event_log.info(f"worker {worker_address} unavailable "
-                                    f"({error.code().name}) - trying next")
-                ack = None
-                continue
-            if ack.accepted:
-                if config.ENABLE_CLOCKS:
-                    self.event_log.info(
-                        f"clock job={job_id} sent lamport={job.lamport} "
-                        f"ack lamport={ack.lamport}"
-                    )
-                if self.leases is not None:
-                    self.leases.grant(job_id, ack.worker_id)
-                break
-            self.event_log.info(
-                f"worker {worker_address} refused job={job_id} - trying next"
-            )
-            ack = None
-
+        ack = self._dispatch(
+            job_id,
+            request.data,
+            request.filename,
+            task_type
+        )
+        
         if ack is None:
             return self._fail_reply(job_id, task_type, "no worker available", dedup_key=dedup_key)
         
