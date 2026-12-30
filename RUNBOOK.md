@@ -469,3 +469,16 @@ docker compose -f docker-compose.yml --profile ha config --quiet
 ```
 
 Configuration flags are read at startup. Recreate the affected containers after changing environment variables.
+
+
+### Worker recovery and deduplication
+
+The HA managers run with leases and deduplication enabled.
+A worker declared dead by the heartbeat monitor can have
+its active job requeued by the leader.
+
+Jobs have a maximum of three attempts. The lease duration
+is 300 seconds to accommodate longer media-processing tasks.
+
+Repeated fault experiments should use distinct input content
+or appropriate new versions to avoid deduplication hits.

@@ -31,15 +31,14 @@ x-ha-env: &ha-env
   FARM_ENABLE_ELECTION: "1"
   FARM_ENABLE_HEARTBEATS: "1"
   FARM_ENABLE_SKEW_WATCH: "1"
+  FARM_ENABLE_LEASES: "1"
+  FARM_ENABLE_DEDUP: "1"
+  FARM_LEASE_SECONDS: "300"
+  FARM_MAX_ATTEMPTS: "3"
   FARM_PEERS: manager-1:50051,manager-2:50051,manager-3:50051,manager-4:50051,manager-5:50051
   FARM_WORKERS: ha-worker-1:50052,ha-worker-2:50052,ha-worker-3:50052
   # first subtitle/moderation job loads a model; 30s default is too short
   FARM_JOB_RESULT_TIMEOUT: "300"
-
-x-ha-worker-env: &ha-worker-env
-  FARM_MANAGER_ADDRESS: manager-1:50051
-  FARM_ENABLE_HEARTBEATS: "1"
-  FARM_HEARTBEAT_TARGETS: manager-1:50051,manager-2:50051,manager-3:50051,manager-4:50051,manager-5:50051
 
 services:
   manager:
