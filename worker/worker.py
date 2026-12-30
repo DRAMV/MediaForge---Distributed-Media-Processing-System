@@ -7,6 +7,7 @@ from concurrent import futures
 from protos import farm_pb2, farm_pb2_grpc
 from worker.processor import process_job, TASKS
 from worker.manager_client import report_result
+from worker.heartbeat_sender import HeartbeatSender
 from worker.fault_injection import CrashInjector
 
 from common import config
@@ -113,35 +114,20 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
         )
 
     def start_heartbeat_sender(self):
-        """Ping the manager so its liveness monitor can track this worker."""
         if not config.ENABLE_HEARTBEATS:
             return None
 
-        def loop():
-            log = logging.getLogger("worker")
-            channel = grpc.insecure_channel(
-                config.MANAGER_ADDRESS, options=config.CHANNEL_OPTIONS)
-            stub = farm_pb2_grpc.ManagerStub(channel)
-            log.info("heartbeats -> %s every %ss",
-                     config.MANAGER_ADDRESS, config.HEARTBEAT_INTERVAL)
-            while not self._hb_stop.wait(config.HEARTBEAT_INTERVAL):
-                try:
-                    ack = stub.Heartbeat(
-                        farm_pb2.HeartbeatRequest(
-                            worker_id=config.WORKER_ID,
-                            lamport=self.clock.send() if config.ENABLE_CLOCKS else 0,
-                        ),
-                        timeout=config.HEARTBEAT_INTERVAL,
-                    )
-                    if config.ENABLE_CLOCKS and ack.lamport:
-                        self.clock.recv(ack.lamport)
-                except grpc.RpcError as e:
-                    log.info("heartbeat not delivered (%s) - will retry", e.code().name)
-            channel.close()
-
-        t = threading.Thread(target=loop, name="heartbeat-sender", daemon=True)
-        t.start()
-        return t
+        sender = HeartbeatSender(
+            worker_id=config.WORKER_ID,
+            targets=config.HEARTBEAT_TARGETS,
+            interval=config.HEARTBEAT_INTERVAL,
+            channel_options=config.CHANNEL_OPTIONS,
+            stop_event=self._hb_stop,
+            stamp=self.clock.send if config.ENABLE_CLOCKS else None,
+            on_ack=self.clock.recv if config.ENABLE_CLOCKS else None,
+        )
+        sender.start()
+        return sender
 
 def serve():
     log = setup_logging("worker")
