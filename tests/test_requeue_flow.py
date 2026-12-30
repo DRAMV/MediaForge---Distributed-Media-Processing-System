@@ -1,5 +1,6 @@
 import contextlib
 import queue
+import threading
 from concurrent import futures
 
 import grpc
@@ -117,6 +118,8 @@ def test_dispatch_sends_attempt_number():
 
     with cluster([worker]) as (manager, log):
         manager.store.create("J-1", "a.mp4", "transcode")
+
+        assert manager.record_requeue("J-1", 3)
 
         manager._dispatch(
             "J-1", b"x", "a.mp4", "transcode", attempt=3
@@ -328,3 +331,156 @@ def test_upload_fails_at_retry_limit():
 
         assert reply.job_id not in manager._requeue_signals
         assert manager.leases.get_holder(reply.job_id) is None
+        
+
+
+def test_requeue_updates_job_store():
+    with cluster([]) as (manager, log):
+        assert manager._replicate(
+            "J-1", "a.mp4", "transcode"
+        )
+
+        assert manager.record_requeue("J-1", 2)
+
+        follower = Manager(None, log)
+        follower.apply_committed()
+
+        assert manager.store.attempt("J-1") == 2
+        assert follower.store.attempt("J-1") == 2
+
+        assert manager.store.state("J-1") == "READY"
+        assert follower.store.state("J-1") == "READY"
+
+
+def test_stale_and_wrong_worker_results_are_rejected():
+    with cluster(
+        [],
+        ENABLE_LEASES=True,
+        MAX_ATTEMPTS=3
+    ) as (manager, log):
+
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        manager._requeue_signals["J-1"] = queue.Queue()
+
+        manager.store.assign("J-1", "w1", attempt=1)
+        manager.leases.grant("J-1", "w1")
+
+        manager.leases.release_worker("w1")
+
+        assert manager.current_attempt("J-1") == 2
+
+        manager.store.assign("J-1", "w2", attempt=2)
+        manager.leases.grant("J-1", "w2")
+
+        for worker_id, attempt in [
+            ("w1", 1),
+            ("w2", 1),
+            ("w1", 2),
+            ("w2", 0)
+        ]:
+            reply = manager.ReportResult(
+                farm_pb2.ResultReport(
+                    job_id="J-1",
+                    worker_id=worker_id,
+                    data=b"invalid",
+                    attempt=attempt
+                ),
+                None
+            )
+
+            assert not reply.ok
+
+        assert manager.leases.get_holder("J-1") == "w2"
+
+        valid_result = farm_pb2.ResultReport(
+            job_id="J-1",
+            worker_id="w2",
+            data=b"valid",
+            attempt=2
+        )
+
+        reply = manager.ReportResult(valid_result, None)
+
+        assert reply.ok
+        assert manager.store.result("J-1").data == b"valid"
+
+        duplicate = manager.ReportResult(valid_result, None)
+
+        assert not duplicate.ok
+
+
+def test_legacy_result_without_attempt():
+    with cluster([], ENABLE_LEASES=False) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        reply = manager.ReportResult(
+            farm_pb2.ResultReport(
+                job_id="J-1",
+                worker_id="w1",
+                data=b"processed"
+            ),
+            None
+        )
+
+        assert reply.ok
+        assert manager.store.state("J-1") == "DONE"
+
+
+def test_result_before_worker_ack(monkeypatch):
+
+    class FastWorker(FakeWorker):
+
+        def SubmitJob(self, request, context):
+            self.report_future = self.pool.submit(
+                self.manager.ReportResult,
+                farm_pb2.ResultReport(
+                    job_id=request.job_id,
+                    worker_id=self.worker_id,
+                    data=b"processed",
+                    attempt=request.attempt
+                ),
+                None
+            )
+
+            assert self.waiting.wait(timeout=2)
+
+            return super().SubmitJob(request, context)
+
+    worker = FastWorker("w1", "accept")
+
+    with futures.ThreadPoolExecutor(max_workers=1) as pool:
+        with cluster(
+            [worker],
+            ENABLE_LEASES=True,
+            JOB_RESULT_TIMEOUT=5
+        ) as (manager, log):
+
+            worker.manager = manager
+            worker.pool = pool
+            worker.waiting = threading.Event()
+
+            original_wait = manager._dispatch_condition.wait_for
+
+            def observed_wait(predicate, timeout=None):
+                worker.waiting.set()
+                return original_wait(predicate, timeout)
+
+            monkeypatch.setattr(
+                manager._dispatch_condition,
+                "wait_for",
+                observed_wait
+            )
+
+            reply = manager.UploadVideo(
+                farm_pb2.UploadRequest(
+                    filename="a.mp4",
+                    data=b"input",
+                    task_type="transcode"
+                ),
+                UploadContext()
+            )
+
+            assert reply.won
+            assert reply.data == b"processed"
+            assert worker.report_future.result(timeout=2).ok

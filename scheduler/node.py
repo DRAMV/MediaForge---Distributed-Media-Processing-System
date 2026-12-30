@@ -43,6 +43,8 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         )
         self.clock = LamportClock(owner="manager")
         self._requeue_signals = {}
+        self._dispatch_condition = threading.Condition()
+        self._dispatching = set()
         self.leases = (
             LeaseTable(
                 on_expire=self._lease_expired,
@@ -145,10 +147,13 @@ class Manager(farm_pb2_grpc.ManagerServicer):
     def _apply_requeue_job(self, command):
         name = command.get("task_id") or command["job_id"]
 
-        self.requeue_attempts[name] = max(
-            self.current_attempt(name),
-            command["attempt"]
-        )
+        previous = self.current_attempt(name)
+        attempt = command["attempt"]
+
+        self.requeue_attempts[name] = max(previous, attempt)
+
+        if attempt > previous:
+            self.store.apply_requeue(command)
 
     def _apply_job_done(self, command):
         self.store.remove(command["job_id"])
@@ -393,8 +398,28 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         return self.requeue_attempts.get(name, 1)
 
     def _dispatch(self, job_id, data, filename, task_type, attempt=1):
+        with self._dispatch_condition:
+            self._dispatching.add(job_id)
+
+        try:
+            return self._send_job(
+                job_id, data, filename, task_type, attempt
+            )
+
+        finally:
+            with self._dispatch_condition:
+                self._dispatching.discard(job_id)
+                self._dispatch_condition.notify_all()
+
+    def _send_job(self, job_id, data, filename, task_type, attempt):
         for worker_address in self.scheduler.order():
-            self.store.assign(job_id, worker_address)
+            if not self._i_am_leader():
+                return None
+
+            if not self.store.assign(
+                job_id, worker_address, attempt=attempt
+            ):
+                return None
 
             event(
                 self.event_log, "H3",
@@ -430,6 +455,9 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 continue
 
             if ack.accepted:
+                if not self._i_am_leader():
+                    return None
+
                 if config.ENABLE_CLOCKS:
                     self.event_log.info(
                         f"clock job={job_id} sent lamport={job.lamport} "
@@ -437,6 +465,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                     )
 
                 if self.leases is not None:
+                    self.leases.seed_attempts(job_id, attempt - 1)
                     self.leases.grant(job_id, ack.worker_id)
 
                 return ack
@@ -446,7 +475,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             )
 
         return None
-
+    
     def _pick_task(self, request):
         if request.task_type:
             return request.task_type
@@ -858,30 +887,64 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         if self.election is not None and self.election.state != LEADER:
             return self._forward_result(request)
 
+        job_id = request.job_id
+        attempt = request.attempt
+
+        if self.leases is not None:
+            if attempt < 1:
+                return farm_pb2.ReportAck(ok=False)
+
+            with self._dispatch_condition:
+                ready = self._dispatch_condition.wait_for(
+                    lambda: job_id not in self._dispatching,
+                    timeout=config.WORKER_ACK_TIMEOUT
+                )
+
+            if not ready or not self._i_am_leader():
+                return farm_pb2.ReportAck(ok=False)
+
+        else:
+            attempt = attempt or 1
+
+        if attempt != self.current_attempt(job_id):
+            self.event_log.info(
+                f"rejected stale result job={job_id} "
+                f"attempt={attempt} "
+                f"current={self.current_attempt(job_id)}"
+            )
+
+            return farm_pb2.ReportAck(ok=False)
+
+        if self.leases is not None:
+            if not self.leases.complete(
+                job_id,
+                request.worker_id,
+                attempt=attempt
+            ):
+                return farm_pb2.ReportAck(ok=False)
+
         if config.ENABLE_CLOCKS:
             self.clock.recv(request.lamport)
 
             self.event_log.info(
-                f"clock result job={request.job_id} "
+                f"clock result job={job_id} "
                 f"lamport={request.lamport} -> {self.clock.value}"
             )
 
-        event(
-            self.event_log, "H7",
-            f"worker={request.worker_id} done job={request.job_id} "
-            f"bytes={len(request.data)}"
+        accepted = self.store.complete(
+            job_id,
+            request,
+            attempt=attempt
         )
 
-        accepted = self.store.complete(request.job_id, request)
-
-        if self.leases is not None and accepted:
-            self.leases.complete(
-                request.job_id,
-                request.worker_id
+        if accepted:
+            event(
+                self.event_log, "H7",
+                f"worker={request.worker_id} done job={job_id} "
+                f"bytes={len(request.data)}"
             )
 
         return farm_pb2.ReportAck(ok=accepted)
-
 
 class RaftService(farm_pb2_grpc.RaftServicer):
     """Receives Raft RPCs from other managers."""
