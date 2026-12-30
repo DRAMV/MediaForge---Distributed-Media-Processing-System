@@ -1,3 +1,4 @@
+import signal
 import threading
 import uuid
 import json
@@ -36,8 +37,19 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.store = JobStore()
         self.scheduler = SchedulerCore(config.WORKER_ADDRESSES, is_dead=self._worker_is_dead)
         self.clock = LamportClock(owner="manager")
-        self.monitor = HeartbeatMonitor()
-        self.leases = (LeaseTable(on_expire=self._lease_expired) if config.ENABLE_LEASES else None)
+        self._requeue_signals = {}
+        self.leases = (
+            LeaseTable(
+                on_expire=self._lease_expired,
+                on_requeue=self._requeue_job,
+                on_give_up=self._give_up_job,
+                is_leader=self._i_am_leader
+            )
+            if config.ENABLE_LEASES else None
+        )
+        self.monitor = HeartbeatMonitor(
+            on_dead=self._worker_dead
+        )
         self.dedup = Dedup() if config.ENABLE_DEDUP else None
         self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
@@ -63,10 +75,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
             self.schedules.enqueue = self.store.create
 
-            self.schedules.is_leader = (
-                lambda: self.election is None
-                or self.election.state == LEADER
-            )
+            self.schedules.is_leader = self._i_am_leader
 
             self.register_op("SCHEDULE", self._apply_schedule_op)
             self.register_op("FIRE_SCHEDULE", self._apply_schedule_op)
@@ -418,12 +427,40 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 return task
         return config.DEFAULT_TASK
     
-    def _lease_expired(self, job_id, worker_id):
-        """Lease ran out with no result -> wake the waiting UploadVideo with a failure.
-        (True silent requeue needs the job payload in the replicated log — M2 follow-up.)"""
-        self.event_log.info(f"lease expired job={job_id} worker={worker_id} -> failing job")
-        self.store.fail(job_id)
+    def _i_am_leader(self):
+        return self.election is None or self.election.state == LEADER
 
+    def _worker_dead(self, worker_id):
+        if self.leases is not None and self._i_am_leader():
+            self.leases.release_worker(worker_id)
+
+    def _lease_expired(self, job_id, worker_id):
+        self.event_log.info(
+            f"lease ended job={job_id} worker={worker_id}"
+        )
+
+    def _requeue_job(self, job_id, next_attempt):
+        if not self._i_am_leader():
+            return
+        signal = self._requeue_signals.get(job_id)
+        if signal is None:
+            self.store.fail(job_id)
+            return
+        if not self.record_requeue(job_id, next_attempt):
+            self.store.fail(job_id)
+            return
+        event(
+            self.event_log, "H10",
+            f"requeued job={job_id} attempt={next_attempt}"
+        )
+        signal.put(next_attempt)
+
+    def _give_up_job(self, job_id, attempts):
+        self.event_log.info(
+            f"job={job_id} gave up after {attempts} attempts"
+        )
+        self.store.fail(job_id)
+    
     def _log_done(self, job_id):
         """Tell every manager this job is finished so they can forget it."""
         if self.log is not None:

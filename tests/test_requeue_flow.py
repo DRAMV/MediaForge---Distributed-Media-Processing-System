@@ -1,4 +1,5 @@
 import contextlib
+import queue
 from concurrent import futures
 
 import grpc
@@ -122,3 +123,94 @@ def test_dispatch_sends_attempt_number():
         )
 
         assert worker.jobs == [("J-1", 3)]
+        
+def test_dead_worker_triggers_requeue():
+    with cluster([], ENABLE_LEASES=True, MAX_ATTEMPTS=3) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        signal = queue.Queue()
+        manager._requeue_signals["J-1"] = signal
+
+        manager.leases.grant("J-1", "w1")
+
+        now = [0.0]
+        manager.monitor._clock = lambda: now[0]
+        manager.monitor.record_heartbeat("w1")
+
+        now[0] += manager.monitor.dead_after + 1
+        manager.monitor.check()
+
+        assert manager.current_attempt("J-1") == 2
+        assert signal.get_nowait() == 2
+
+        assert log.entries[-1]["command"] == {
+            "op": "REQUEUE_JOB",
+            "job_id": "J-1",
+            "attempt": 2
+        }
+
+
+def test_expired_lease_triggers_requeue():
+    with cluster([], ENABLE_LEASES=True, MAX_ATTEMPTS=3) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        signal = queue.Queue()
+        manager._requeue_signals["J-1"] = signal
+
+        now = [0.0]
+        manager.leases._clock = lambda: now[0]
+
+        manager.leases.grant("J-1", "w1")
+
+        now[0] += manager.leases.lease_time + 1
+        manager.leases.check()
+
+        assert signal.get_nowait() == 2
+        assert manager.store.state("J-1") != "FAILED"
+
+
+def test_follower_cannot_requeue_dead_worker():
+    with cluster([], ENABLE_LEASES=True) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+        manager.leases.grant("J-1", "w1")
+
+        manager.election.state = "FOLLOWER"
+        manager._worker_dead("w1")
+
+        assert log.last_index() == 0
+
+
+def test_failed_requeue_commit_fails_job():
+    with cluster([], ENABLE_LEASES=True) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        signal = queue.Queue()
+        manager._requeue_signals["J-1"] = signal
+
+        manager.record_requeue = lambda job_id, attempt: False
+
+        manager._requeue_job("J-1", 2)
+
+        assert manager.store.state("J-1") == "FAILED"
+        assert signal.empty()
+        
+
+def test_job_fails_at_attempt_limit():
+    with cluster([], ENABLE_LEASES=True, MAX_ATTEMPTS=1) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        manager.leases.grant("J-1", "w1")
+        manager.leases.release_worker("w1")
+
+        assert manager.store.state("J-1") == "FAILED"
+        assert log.last_index() == 0
+
+
+def test_requeue_without_waiting_upload_fails_job():
+    with cluster([], ENABLE_LEASES=True) as (manager, log):
+        manager.store.create("J-1", "a.mp4", "transcode")
+
+        manager._requeue_job("J-1", 2)
+
+        assert manager.store.state("J-1") == "FAILED"
+        assert log.last_index() == 0
