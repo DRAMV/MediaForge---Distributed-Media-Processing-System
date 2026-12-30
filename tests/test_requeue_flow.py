@@ -214,3 +214,117 @@ def test_requeue_without_waiting_upload_fails_job():
 
         assert manager.store.state("J-1") == "FAILED"
         assert log.last_index() == 0
+        
+
+
+class UploadContext:
+
+    def add_callback(self, callback):
+        return True
+
+    def abort(self, code, detail):
+        raise AssertionError(detail)
+
+
+def test_upload_retries_after_worker_failure():
+    first = FakeWorker("w1", "accept")
+    second = FakeWorker("w2", "accept")
+
+    with cluster(
+        [first, second],
+        ENABLE_LEASES=True,
+        MAX_ATTEMPTS=3,
+        JOB_RESULT_TIMEOUT=5
+    ) as (manager, log):
+
+        original_dispatch = manager._dispatch
+
+        def dispatch(job_id, data, filename, task_type, attempt=1):
+            ack = original_dispatch(
+                job_id, data, filename, task_type, attempt
+            )
+
+            if attempt == 1:
+                manager.leases.release_worker(ack.worker_id)
+
+            else:
+                result_ack = manager.ReportResult(
+                    farm_pb2.ResultReport(
+                        job_id=job_id,
+                        worker_id=ack.worker_id,
+                        data=b"processed",
+                        attempt=attempt
+                    ),
+                    None
+                )
+
+                assert result_ack.ok
+
+            return ack
+
+        manager._dispatch = dispatch
+
+        reply = manager.UploadVideo(
+            farm_pb2.UploadRequest(
+                filename="a.mp4",
+                data=b"input",
+                task_type="transcode"
+            ),
+            UploadContext()
+        )
+
+        assert reply.won
+        assert reply.data == b"processed"
+        assert first.jobs == [(reply.job_id, 1)]
+        assert second.jobs == [(reply.job_id, 2)]
+
+        assert [
+            entry["command"]["op"]
+            for entry in log.entries
+        ] == ["ENQUEUE_JOB", "REQUEUE_JOB", "JOB_DONE"]
+
+        assert reply.job_id not in manager._requeue_signals
+        assert manager.leases.get_holder(reply.job_id) is None
+
+
+def test_upload_fails_at_retry_limit():
+    worker = FakeWorker("w1", "accept")
+
+    with cluster(
+        [worker],
+        ENABLE_LEASES=True,
+        MAX_ATTEMPTS=2,
+        JOB_RESULT_TIMEOUT=5
+    ) as (manager, log):
+
+        original_dispatch = manager._dispatch
+
+        def dispatch(job_id, data, filename, task_type, attempt=1):
+            ack = original_dispatch(
+                job_id, data, filename, task_type, attempt
+            )
+
+            manager.leases.release_worker(ack.worker_id)
+
+            return ack
+
+        manager._dispatch = dispatch
+
+        reply = manager.UploadVideo(
+            farm_pb2.UploadRequest(
+                filename="a.mp4",
+                data=b"input",
+                task_type="transcode"
+            ),
+            UploadContext()
+        )
+
+        assert not reply.won
+
+        assert worker.jobs == [
+            (reply.job_id, 1),
+            (reply.job_id, 2)
+        ]
+
+        assert reply.job_id not in manager._requeue_signals
+        assert manager.leases.get_holder(reply.job_id) is None

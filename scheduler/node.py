@@ -5,6 +5,7 @@ import json
 import logging
 import time
 import hashlib
+import queue
 
 from scheduler import log_ops
 from concurrent import futures
@@ -27,6 +28,7 @@ from scheduler.scheduled_jobs import ScheduleTable
 
 REPLICATION_TIMEOUT = 5.0   # seconds to wait for a majority to copy a job
 
+
 class Manager(farm_pb2_grpc.ManagerServicer):
     def __init__(self, election=None, log=None, event_log=None):
         self.election = election
@@ -35,7 +37,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.applied = 0                      # log entries already applied
         self._apply_lock = threading.Lock()
         self.store = JobStore()
-        self.scheduler = SchedulerCore(config.WORKER_ADDRESSES, is_dead=self._worker_is_dead)
+        self.scheduler = SchedulerCore(
+            config.WORKER_ADDRESSES,
+            is_dead=self._worker_is_dead
+        )
         self.clock = LamportClock(owner="manager")
         self._requeue_signals = {}
         self.leases = (
@@ -69,6 +74,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             ScheduleTable(event_log=self.event_log)
             if config.ENABLE_SCHEDULES else None
         )
+
         if self.schedules is not None:
             if self.log is not None:
                 self.schedules.record_op = self._record_op
@@ -83,35 +89,41 @@ class Manager(farm_pb2_grpc.ManagerServicer):
     def _worker_is_dead(self, address):
         """True when the heartbeat monitor says the worker at this address is DEAD."""
         host = address.split(":")[0]
-        return any(worker_id == host and state == DEAD
-                   for worker_id, state, _ in self.monitor.snapshot())
+        return any(
+            worker_id == host and state == DEAD
+            for worker_id, state, _ in self.monitor.snapshot()
+        )
 
     def register_op(self, op_name, handler):
         """Register a handler for a replicated log operation."""
         self._op_handlers[op_name] = handler
 
-
     def apply_committed(self):
         """Apply newly committed log entries using their handlers."""
         if self.log is None:
             return
+
         with self._apply_lock:
             while self.applied < self.log.commit_index:
                 self.applied += 1
                 command = self.log.entries[self.applied - 1]["command"]
                 self._apply_one(command)
 
-
     def _apply_one(self, command):
         """Apply a single log entry."""
         if not isinstance(command, dict):
             return
+
         op = command.get("op")
+
         if not isinstance(op, str):
             return
+
         handler = self._op_handlers.get(op)
+
         if handler is None:
             return
+
         try:
             handler(command)
         except Exception:
@@ -126,6 +138,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             )
 
         key = command.get("dedup_key")
+
         if key:
             self.dedup_keys[command["job_id"]] = key
 
@@ -146,10 +159,12 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             task["task_id"]
             for task in self.split_jobs.pop(job_id, [])
         ]
+
         for name in [job_id] + task_ids:
             self.requeue_attempts.pop(name, None)
             self.done_tasks.discard(name)
             self.failed_tasks.pop(name, None)
+
         self.dedup_keys.pop(job_id, None)
 
     def _apply_split_job(self, command):
@@ -176,18 +191,21 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def unfinished_claims(self):
         return list(self.dedup_keys.items())
-    
+
     def _wait_for_commit(self, index):
         """Wait until log entry `index` is committed (a majority has a copy).
 
         Returns True if it was committed, False if the timeout expired.
         """
         end = time.time() + REPLICATION_TIMEOUT
+
         while time.time() < end:
             if self.log.commit_index >= index:
                 self.apply_committed()
                 return True
+
             time.sleep(0.05)
+
         return False
 
     def _replicate(self, job_id, filename, task_type, dedup_key=None):
@@ -199,9 +217,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             "task_type": task_type,
             "dedup_key": dedup_key,
         })
+
         committed = self._wait_for_commit(index)
+
         if committed:
-            self.event_log.info(f"job={job_id} committed in log (index {index})")
+            self.event_log.info(
+                f"job={job_id} committed in log (index {index})"
+            )
+
         return committed
 
     def _record_op(self, command):
@@ -213,6 +236,7 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             return False
 
         index = self.log.append(self.election.term, command)
+
         return self._wait_for_commit(index)
 
     def _apply_schedule_op(self, command):
@@ -372,8 +396,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         for worker_address in self.scheduler.order():
             self.store.assign(job_id, worker_address)
 
-            event(self.event_log, "H3",
-                f"scheduling job={job_id} -> worker at {worker_address}")
+            event(
+                self.event_log, "H3",
+                f"scheduling job={job_id} -> worker at {worker_address}"
+            )
 
             job = farm_pb2.Job(
                 job_id=job_id,
@@ -386,11 +412,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
             try:
                 with grpc.insecure_channel(
-                    worker_address, options=config.CHANNEL_OPTIONS
+                    worker_address,
+                    options=config.CHANNEL_OPTIONS
                 ) as channel:
                     worker = farm_pb2_grpc.WorkerStub(channel)
+
                     ack = worker.SubmitJob(
-                        job, timeout=config.WORKER_ACK_TIMEOUT
+                        job,
+                        timeout=config.WORKER_ACK_TIMEOUT
                     )
 
             except grpc.RpcError as error:
@@ -421,12 +450,15 @@ class Manager(farm_pb2_grpc.ManagerServicer):
     def _pick_task(self, request):
         if request.task_type:
             return request.task_type
+
         name = request.filename.lower()
+
         for task in config.TASK_TYPES:
             if task in name:
                 return task
+
         return config.DEFAULT_TASK
-    
+
     def _i_am_leader(self):
         return self.election is None or self.election.state == LEADER
 
@@ -442,51 +474,92 @@ class Manager(farm_pb2_grpc.ManagerServicer):
     def _requeue_job(self, job_id, next_attempt):
         if not self._i_am_leader():
             return
+
         signal = self._requeue_signals.get(job_id)
+
         if signal is None:
             self.store.fail(job_id)
             return
+
         if not self.record_requeue(job_id, next_attempt):
             self.store.fail(job_id)
             return
+
         event(
             self.event_log, "H10",
             f"requeued job={job_id} attempt={next_attempt}"
         )
+
         signal.put(next_attempt)
 
     def _give_up_job(self, job_id, attempts):
         self.event_log.info(
             f"job={job_id} gave up after {attempts} attempts"
         )
+
         self.store.fail(job_id)
-    
+
+    def _wait_for_outcome(self, job_id, signal, deadline):
+        while True:
+            if not self._i_am_leader():
+                return "not_leader"
+
+            remaining = deadline - time.monotonic()
+
+            if remaining <= 0:
+                return "timeout"
+
+            try:
+                return signal.get_nowait()
+            except queue.Empty:
+                pass
+
+            if self.store.wait_done(job_id, min(0.1, remaining)):
+                return "finished"
+
     def _log_done(self, job_id):
         """Tell every manager this job is finished so they can forget it."""
         if self.log is not None:
-            self.log.append(self.election.term, {"op": "JOB_DONE", "job_id": job_id})
+            self.log.append(
+                self.election.term,
+                {"op": "JOB_DONE", "job_id": job_id}
+            )
 
     def _fail_reply(self, job_id, task_type, detail, dedup_key=None):
         self.store.fail(job_id)
         self.store.remove(job_id)
         self._log_done(job_id)
+
         if self.dedup is not None and dedup_key:
             self.dedup.fail(dedup_key)
-        self.event_log.info(f"job={job_id} FAILED: {detail}")
+
+        self.event_log.info(
+            f"job={job_id} FAILED: {detail}"
+        )
+
         return farm_pb2.UploadReply(
-            job_id=job_id, data=b"", detail=detail, task_type=task_type,
+            job_id=job_id,
+            data=b"",
+            detail=detail,
+            task_type=task_type,
             won=False,
         )
 
     def UploadVideo(self, request, context):
         if self.election is not None and self.election.state != LEADER:
             leader = self.election.leader_id or "unknown"
-            self.event_log.info(f"rejected upload: not the leader (leader={leader})")
+
+            self.event_log.info(
+                f"rejected upload: not the leader (leader={leader})"
+            )
+
             context.abort(
                 grpc.StatusCode.FAILED_PRECONDITION,
                 f"NOT_LEADER leader={leader}",
             )
+
         task_type = self._pick_task(request)
+
         if task_type not in config.TASK_TYPES:
             context.abort(
                 grpc.StatusCode.INVALID_ARGUMENT,
@@ -497,99 +570,221 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         # (version >= 1) go through it; phase-1 clients send version 0 and
         # skip it, so their behaviour is exactly as before.
         version_reason = ""
+
         if request.version >= 1:
             if config.ENABLE_CLOCKS and request.lamport:
                 self.clock.recv(request.lamport)   # merge the client's stamp
+
             won, version_reason = self.versions.check(
-                request.filename, request.version,
+                request.filename,
+                request.version,
                 (request.lamport, request.client_id),
             )
+
             if not won:
                 self.event_log.info(
                     f"version race: {request.filename} v{request.version} "
                     f"from {request.client_id or '?'} declined: {version_reason}"
                 )
+
                 return farm_pb2.UploadReply(
-                    job_id="-", data=b"", task_type=task_type,
+                    job_id="-",
+                    data=b"",
+                    task_type=task_type,
                     detail=version_reason,
-                    won=False, verdict=version_reason,
+                    won=False,
+                    verdict=version_reason,
                 )
 
         dedup_key = None
+
         if self.dedup is not None:
             digest = hashlib.sha256(request.data).hexdigest()
+
             # M4's planned key change, applied here because the key is
             # built in this file: identical bytes with a DIFFERENT declared
             # version are different inputs, so v2 of the same file is
             # processed instead of being answered from the cache.
-            dedup_key = (f"{digest}:v{request.version}"
-                         if request.version >= 1 else digest)
+            dedup_key = (
+                f"{digest}:v{request.version}"
+                if request.version >= 1 else digest
+            )
+
             fresh, existing = self.dedup.claim(dedup_key)
+
             if not fresh and existing.status == DONE:
-                self.event_log.info(f"dedup hit: {request.filename} "
-                                    f"already processed ({existing.detail})")
+                self.event_log.info(
+                    f"dedup hit: {request.filename} "
+                    f"already processed ({existing.detail})"
+                )
+
                 return farm_pb2.UploadReply(
-                    job_id="-", data=b"", task_type=task_type,
+                    job_id="-",
+                    data=b"",
+                    task_type=task_type,
                     detail=f"duplicate input: identical file already "
-                        f"processed ({existing.detail})",
+                           f"processed ({existing.detail})",
                     won=True,
                 )
+
         # a concurrent IN_PROGRESS duplicate still gets processed (v1 behaviour)
 
         job_id = "J-" + uuid.uuid4().hex[:8]
-        vers_line = (f" v{request.version} from {request.client_id}"
-                     if request.version >= 1 else "")
-        event(self.event_log, "H2", f"got video job={job_id} "
-              f"file={request.filename}{vers_line} bytes={len(request.data)}")
-        self.store.create(job_id, request.filename, task_type)
-        if self.log is not None and not self._replicate(
-                job_id, request.filename, task_type,
-                dedup_key=dedup_key):
-            return self._fail_reply(
-                job_id, task_type,
-                "could not copy the job to a majority of managers",
-                dedup_key=dedup_key
-            )
-        if request.version >= 1:
-            # M1: the upload survived replication - only now it consumes
-            # its version slot (a retry with the same stamp can still win).
-            self.versions.accept(request.filename, request.version,
-                                 (request.lamport, request.client_id), job_id)
-            
-        ack = self._dispatch(
+
+        vers_line = (
+            f" v{request.version} from {request.client_id}"
+            if request.version >= 1 else ""
+        )
+
+        event(
+            self.event_log, "H2",
+            f"got video job={job_id} "
+            f"file={request.filename}{vers_line} bytes={len(request.data)}"
+        )
+
+        self.store.create(
             job_id,
-            request.data,
             request.filename,
             task_type
         )
-        
-        if ack is None:
-            return self._fail_reply(job_id, task_type, "no worker available", dedup_key=dedup_key)
-        
-        event(self.event_log, "H5", f"worker={ack.worker_id} got job={job_id} "
-              f"task={task_type} (accepted={ack.accepted})")
-                
-        if not self.store.wait_done(job_id, config.JOB_RESULT_TIMEOUT):
+
+        if self.log is not None and not self._replicate(
+            job_id,
+            request.filename,
+            task_type,
+            dedup_key=dedup_key
+        ):
             return self._fail_reply(
-                job_id, task_type, "timeout waiting for worker to finish job",
+                job_id,
+                task_type,
+                "could not copy the job to a majority of managers",
+                dedup_key=dedup_key
+            )
+
+        if request.version >= 1:
+            # M1: the upload survived replication - only now it consumes
+            # its version slot (a retry with the same stamp can still win).
+            self.versions.accept(
+                request.filename,
+                request.version,
+                (request.lamport, request.client_id),
+                job_id
+            )
+
+        signal = queue.Queue()
+        self._requeue_signals[job_id] = signal
+
+        attempt = 1
+        failure = None
+        deadline = time.monotonic() + config.JOB_RESULT_TIMEOUT
+
+        try:
+            while True:
+                if not self._i_am_leader():
+                    context.abort(
+                        grpc.StatusCode.FAILED_PRECONDITION,
+                        "NOT_LEADER"
+                    )
+
+                if time.monotonic() >= deadline:
+                    failure = "timeout waiting for worker to finish job"
+                    break
+
+                ack = self._dispatch(
+                    job_id,
+                    request.data,
+                    request.filename,
+                    task_type,
+                    attempt
+                )
+
+                if not self._i_am_leader():
+                    context.abort(
+                        grpc.StatusCode.FAILED_PRECONDITION,
+                        "NOT_LEADER"
+                    )
+
+                if ack is None:
+                    failure = (
+                        "no worker available"
+                        if attempt == 1
+                        else "no worker available for the retry"
+                    )
+                    break
+
+                event(
+                    self.event_log, "H5",
+                    f"worker={ack.worker_id} got job={job_id} "
+                    f"task={task_type} (accepted={ack.accepted})"
+                )
+
+                outcome = self._wait_for_outcome(
+                    job_id, signal, deadline
+                )
+
+                if outcome == "not_leader":
+                    context.abort(
+                        grpc.StatusCode.FAILED_PRECONDITION,
+                        "NOT_LEADER"
+                    )
+
+                if isinstance(outcome, int):
+                    attempt = outcome
+                    continue
+
+                if outcome == "timeout":
+                    failure = "timeout waiting for worker to finish job"
+
+                break
+
+        finally:
+            self._requeue_signals.pop(job_id, None)
+
+            if self.leases is not None:
+                self.leases.forget(job_id)
+
+        if failure is not None:
+            return self._fail_reply(
+                job_id,
+                task_type,
+                failure,
                 dedup_key=dedup_key
             )
 
         result = self.store.result(job_id)
+
+        if result is None or self.store.state(job_id) != "DONE":
+            return self._fail_reply(
+                job_id,
+                task_type,
+                f"job failed after {attempt} attempt(s)",
+                dedup_key=dedup_key
+            )
+
         if self.dedup is not None and dedup_key:
-            self.dedup.complete(dedup_key, ack.worker_id, f"job={job_id}",
-                                len(result.data))
-        if self.leases is not None:
-            self.leases.complete(job_id, ack.worker_id)
+            self.dedup.complete(
+                dedup_key,
+                ack.worker_id,
+                f"job={job_id}",
+                len(result.data)
+            )
 
         self.store.remove(job_id)
         self._log_done(job_id)
-        event(self.event_log, "H8", f"sending result to client job={job_id} "
-              f"bytes={len(result.data)}")
-        context.add_callback(
-            lambda: event(self.event_log, "H9",
-                          f"delivered job={job_id} - happy path complete")
+
+        event(
+            self.event_log, "H8",
+            f"sending result to client job={job_id} "
+            f"bytes={len(result.data)}"
         )
+
+        context.add_callback(
+            lambda: event(
+                self.event_log, "H9",
+                f"delivered job={job_id} - happy path complete"
+            )
+        )
+
         return farm_pb2.UploadReply(
             job_id=job_id,
             data=result.data,
@@ -599,58 +794,94 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             won=True,
             verdict=version_reason,
         )
+
     def _forward_result(self, request):
         """A worker reported to a follower: pass the result on to the leader."""
         leader = self.election.leader_id
+
         if not leader:
             return farm_pb2.ReportAck(ok=False)
-        address = leader if ":" in leader else f"{leader}:{config.MANAGER_PORT}"
-        self.event_log.info(f"forwarding result job={request.job_id} to leader {address}")
+
+        address = (
+            leader if ":" in leader
+            else f"{leader}:{config.MANAGER_PORT}"
+        )
+
+        self.event_log.info(
+            f"forwarding result job={request.job_id} to leader {address}"
+        )
+
         try:
             with grpc.insecure_channel(
-                address, options=config.CHANNEL_OPTIONS
+                address,
+                options=config.CHANNEL_OPTIONS
             ) as channel:
                 return farm_pb2_grpc.ManagerStub(channel).ReportResult(
-                    request, timeout=config.WORKER_ACK_TIMEOUT
+                    request,
+                    timeout=config.WORKER_ACK_TIMEOUT
                 )
+
         except grpc.RpcError:
             return farm_pb2.ReportAck(ok=False)
+
     def Heartbeat(self, request, context):
         self.clock.recv(request.lamport)
         self.monitor.record_heartbeat(request.worker_id)
-        return farm_pb2.HeartbeatAck(ok=True, lamport=self.clock.send())
+
+        return farm_pb2.HeartbeatAck(
+            ok=True,
+            lamport=self.clock.send()
+        )
 
     def _address_of(self, worker_id):
         """The configured address whose host name is this worker's id (or "")."""
         for address in config.WORKER_ADDRESSES:
             if address.split(":")[0] == worker_id:
                 return address
+
         return ""
 
     def ListWorkers(self, request, context):
         workers = [
             farm_pb2.WorkerInfo(
-                worker_id=worker_id, address=self._address_of(worker_id),
-                state=state, last_seen_epoch=int(last_seen),
+                worker_id=worker_id,
+                address=self._address_of(worker_id),
+                state=state,
+                last_seen_epoch=int(last_seen),
             )
             for worker_id, state, last_seen in self.monitor.snapshot()
         ]
+
         return farm_pb2.WorkerList(workers=workers)
 
     def ReportResult(self, request, context):
         if self.election is not None and self.election.state != LEADER:
             return self._forward_result(request)
+
         if config.ENABLE_CLOCKS:
             self.clock.recv(request.lamport)
-            self.event_log.info(f"clock result job={request.job_id} "
-                                f"lamport={request.lamport} -> {self.clock.value}")
-        event(self.event_log, "H7", f"worker={request.worker_id} done job={request.job_id} "
-              f"bytes={len(request.data)}")
+
+            self.event_log.info(
+                f"clock result job={request.job_id} "
+                f"lamport={request.lamport} -> {self.clock.value}"
+            )
+
+        event(
+            self.event_log, "H7",
+            f"worker={request.worker_id} done job={request.job_id} "
+            f"bytes={len(request.data)}"
+        )
+
         accepted = self.store.complete(request.job_id, request)
+
         if self.leases is not None and accepted:
-            self.leases.complete(request.job_id, request.worker_id)
-        
+            self.leases.complete(
+                request.job_id,
+                request.worker_id
+            )
+
         return farm_pb2.ReportAck(ok=accepted)
+
 
 class RaftService(farm_pb2_grpc.RaftServicer):
     """Receives Raft RPCs from other managers."""
@@ -679,11 +910,13 @@ class RaftService(farm_pb2_grpc.RaftServicer):
             request.term,
             request.leader_id
         )
+
         if not ok or self.log is None:
             return farm_pb2.AppendEntriesReply(
                 term=term,
                 success=ok
             )
+
         entries = [
             {
                 "term": e.term,
@@ -691,7 +924,9 @@ class RaftService(farm_pb2_grpc.RaftServicer):
             }
             for e in request.entries
         ]
+
         previous_commit = self.log.commit_index
+
         matched = self.log.accept(
             request.prev_log_index,
             request.prev_log_term,
@@ -700,17 +935,21 @@ class RaftService(farm_pb2_grpc.RaftServicer):
 
         if matched:
             last_new = request.prev_log_index + len(entries)
+
             self.log.commit_to(
                 min(request.leader_commit, last_new)
             )
+
             if self.on_commit:
                 self.on_commit()
+
             if entries or self.log.commit_index > previous_commit:
                 self.event_log.info(
                     f"log: copied {len(entries)} entries, "
                     f"now {self.log.last_index()} in log, "
                     f"{self.log.commit_index} committed"
                 )
+
         return farm_pb2.AppendEntriesReply(
             term=term,
             success=matched
@@ -733,119 +972,207 @@ class GrpcTransport:
             if address not in self._stubs:
                 channel = grpc.insecure_channel(address)
                 self._stubs[address] = farm_pb2_grpc.RaftStub(channel)
+
             return self._stubs[address]
 
-    def request_vote(self, peer, term, candidate_id,
-                     last_log_index=0, last_log_term=0):
+    def request_vote(
+        self, peer, term, candidate_id,
+        last_log_index=0, last_log_term=0
+    ):
         try:
             reply = self._stub(peer).RequestVote(
                 farm_pb2.VoteRequest(
-                    term=term, candidate_id=candidate_id,
-                    last_log_index=last_log_index, last_log_term=last_log_term,
+                    term=term,
+                    candidate_id=candidate_id,
+                    last_log_index=last_log_index,
+                    last_log_term=last_log_term,
                 ),
                 timeout=self.rpc_timeout,
             )
+
             return reply.term, reply.vote_granted
+
         except grpc.RpcError:
             return None
 
     def _build_append(self, peer, term, leader_id):
         if self.log is None:
-            return farm_pb2.AppendEntriesRequest(term=term, leader_id=leader_id)
+            return farm_pb2.AppendEntriesRequest(
+                term=term,
+                leader_id=leader_id
+            )
+
         with self._lock:
             if term != self._leader_term:        # new term: start over
                 self._leader_term = term
                 self._next_index = {}
-            next_index = self._next_index.get(peer, self.log.last_index() + 1)
+
+            next_index = self._next_index.get(
+                peer,
+                self.log.last_index() + 1
+            )
+
         prev = next_index - 1
+
         entries = [
-            farm_pb2.LogEntry(term=e["term"], index=next_index + n,
-                              command=json.dumps(e["command"]).encode())
-            for n, e in enumerate(self.log.entries_from(next_index))
+            farm_pb2.LogEntry(
+                term=e["term"],
+                index=next_index + n,
+                command=json.dumps(e["command"]).encode()
+            )
+            for n, e in enumerate(
+                self.log.entries_from(next_index)
+            )
         ]
+
         return farm_pb2.AppendEntriesRequest(
-            term=term, leader_id=leader_id,
-            prev_log_index=prev, prev_log_term=self.log.term_at(prev),
-            entries=entries, leader_commit=self.log.commit_index,
+            term=term,
+            leader_id=leader_id,
+            prev_log_index=prev,
+            prev_log_term=self.log.term_at(prev),
+            entries=entries,
+            leader_commit=self.log.commit_index,
         )
 
     def send_heartbeat(self, peer, term, leader_id):
         request = self._build_append(peer, term, leader_id)
+
         try:
             reply = self._stub(peer).AppendEntries(
-                request, timeout=self.rpc_timeout
+                request,
+                timeout=self.rpc_timeout
             )
+
         except grpc.RpcError:
             return None
+
         if self.log is not None and reply.term <= term:
             if reply.success:
                 match = request.prev_log_index + len(request.entries)
+
                 self._next_index[peer] = match + 1
                 self.log.record_ack(match, peer, term)
+
             else:                                  # follower is missing older entries
-                self._next_index[peer] = max(1, request.prev_log_index)
+                self._next_index[peer] = max(
+                    1,
+                    request.prev_log_index
+                )
+
         return reply.term, reply.success
 
 
 def other_managers():
     """All manager addresses except mine (NODE_ID is my name or my address)."""
     me = config.NODE_ID
-    return [a for a in config.PEER_ADDRESSES
-            if a != me and a.split(":")[0] != me]
+
+    return [
+        a for a in config.PEER_ADDRESSES
+        if a != me and a.split(":")[0] != me
+    ]
 
 
 def build_election_node(transport=None, log=None):
     log_info = None
+
     if log is not None:
-        log_info = lambda: (log.last_index(), log.term_at(log.last_index()))
+        log_info = lambda: (
+            log.last_index(),
+            log.term_at(log.last_index())
+        )
+
     return ElectionNode(
         config.NODE_ID,
         other_managers(),
         transport or GrpcTransport(),
-        timeout_range=(config.ELECTION_TIMEOUT_MIN, config.ELECTION_TIMEOUT_MAX),
+        timeout_range=(
+            config.ELECTION_TIMEOUT_MIN,
+            config.ELECTION_TIMEOUT_MAX
+        ),
         heartbeat_every=config.RAFT_HEARTBEAT_INTERVAL,
         log_info=log_info,
     )
-    
+
+
 def serve():
     event_log = setup_logging("manager")
+
     server = grpc.server(
         futures.ThreadPoolExecutor(max_workers=10),
         options=config.CHANNEL_OPTIONS,
     )
+
     election = None
     log = None
+
     if config.ENABLE_ELECTION:
-        log = ReplicatedLog(config.NODE_ID, len(other_managers()) + 1)
-        election = build_election_node(GrpcTransport(log=log), log)
+        log = ReplicatedLog(
+            config.NODE_ID,
+            len(other_managers()) + 1
+        )
+
+        election = build_election_node(
+            GrpcTransport(log=log),
+            log
+        )
+
     manager = Manager(election, log, event_log)
+
     if election:
         farm_pb2_grpc.add_RaftServicer_to_server(
-            RaftService(election, log, manager.apply_committed, event_log=event_log), server
+            RaftService(
+                election,
+                log,
+                manager.apply_committed,
+                event_log=event_log
+            ),
+            server
         )
-    farm_pb2_grpc.add_ManagerServicer_to_server(manager, server)
-    server.add_insecure_port(f"[::]:{config.MANAGER_PORT}")
+
+    farm_pb2_grpc.add_ManagerServicer_to_server(
+        manager,
+        server
+    )
+
+    server.add_insecure_port(
+        f"[::]:{config.MANAGER_PORT}"
+    )
+
     server.start()
-    event_log.info(f"listening on port {config.MANAGER_PORT}")
+
+    event_log.info(
+        f"listening on port {config.MANAGER_PORT}"
+    )
+
     if election:
         election.start()
+
     if config.ENABLE_HEARTBEATS:
         manager.monitor.start()
+
     if config.ENABLE_LEASES and manager.leases is not None:
         manager.leases.start()
+
     if manager.schedules is not None:
         manager.schedules.start()
+
     try:
         server.wait_for_termination()
+
     except KeyboardInterrupt:
         event_log.info("received interrupt signal")
+
         manager.monitor.stop()
+
         if manager.leases is not None:
             manager.leases.stop()
+
         if manager.schedules is not None:
             manager.schedules.stop()
+
         if election:
             election.stop()
+
         server.stop(grace=config.GRACE_SECONDS)
 
 
