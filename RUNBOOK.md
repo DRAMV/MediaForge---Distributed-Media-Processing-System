@@ -435,3 +435,50 @@ until local commit completion.
 
 Use a dedicated test cluster for these experiments.
 Raw fault events are recorded in results/fault_events.log.
+
+
+## HA Compose Configuration
+
+| File | Purpose |
+|---|---|
+| `docker-compose.yml` | Main configuration for the basic and five-manager HA stacks. |
+| `docker-compose.override.yml` | Existing clock-skew override, retained for compatibility. |
+| `docker-compose.heartbeat.yml` | Optional legacy heartbeat configuration. Not required for the HA stack. |
+| `docker-compose.dev.yml` | Development configuration for mounting local source code into containers. |
+
+The HA managers share the `x-ha-env` configuration, while the three HA workers share `x-ha-worker-env`.
+
+Worker heartbeats are configured to target all five managers. Each worker retains a unique ID matching its service hostname. Clock-skew monitoring is configured for all five managers.
+
+### Starting the HA stack
+
+After the worker recovery and requeue changes have been integrated, run:
+
+```bash
+docker compose -f docker-compose.yml --profile ha up -d --build \
+  manager-1 manager-2 manager-3 manager-4 manager-5 \
+  ha-worker-1 ha-worker-2 ha-worker-3
+```
+
+Specifying the HA services explicitly avoids starting the basic stack alongside them.
+
+To validate the configuration:
+
+```bash
+docker compose -f docker-compose.yml --profile ha config --quiet
+```
+
+Configuration flags are read at startup. Recreate the affected containers after changing environment variables.
+
+
+### Worker recovery and deduplication
+
+The HA managers run with leases and deduplication enabled.
+A worker declared dead by the heartbeat monitor can have
+its active job requeued by the leader.
+
+Jobs have a maximum of three attempts. The lease duration
+is 300 seconds to accommodate longer media-processing tasks.
+
+Repeated fault experiments should use distinct input content
+or appropriate new versions to avoid deduplication hits.
