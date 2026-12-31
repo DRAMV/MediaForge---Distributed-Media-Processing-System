@@ -57,10 +57,13 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.monitor = HeartbeatMonitor(
             on_dead=self._worker_dead
         )
-        self.dedup = Dedup() if config.ENABLE_DEDUP else None
+        self.dedup_keys = {}
+        self.dedup = (
+            Dedup(key_lookup=self.dedup_key_of)
+            if config.ENABLE_DEDUP else None
+        )
         self.versions = VersionTable()        # M1: one accepted (version, stamp) per file name
         self.requeue_attempts = {}            # job id -> latest attempt number
-        self.dedup_keys = {}
         self.split_jobs = {}
         self.done_tasks = set()
         self.failed_tasks = {}
@@ -132,20 +135,29 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             self.event_log.exception(f"could not apply log entry {op}")
 
     def _apply_enqueue_job(self, command):
-        if self.store.state(command["job_id"]) is None:
-            self.store.create(
-                command["job_id"],
-                command["filename"],
-                command["task_type"]
-            )
-
+        job_id = command["job_id"]
         key = command.get("dedup_key")
 
+        if self.store.state(job_id) is None:
+            self.store.create(
+                job_id,
+                command["filename"],
+                command["task_type"],
+                dedup_key=key
+            )
+
         if key:
-            self.dedup_keys[command["job_id"]] = key
+            self.dedup_keys[job_id] = key
+            if self.dedup is not None:
+                self.dedup.sync_unfinished_claims(
+                    [(job_id, key)],
+                    attempt_lookup=self.current_attempt,
+                )
 
     def _apply_requeue_job(self, command):
-        name = command.get("task_id") or command["job_id"]
+        job_id = command["job_id"]
+        task_id = command.get("task_id")
+        name = task_id or job_id
 
         previous = self.current_attempt(name)
         attempt = command["attempt"]
@@ -155,9 +167,40 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         if attempt > previous:
             self.store.apply_requeue(command)
 
+        if self.dedup is not None and not task_id:
+            self.dedup.rearm_job(job_id, attempt)
+
     def _apply_job_done(self, command):
-        self.store.remove(command["job_id"])
-        self._forget_job(command["job_id"])
+        job_id = command["job_id"]
+
+        if self.dedup is not None:
+            status = command.get("status")
+            key = command.get("dedup_key") or self.dedup_key_of(job_id)
+
+            if status == DONE and key:
+                attempt = command.get("attempt") or self.current_attempt(job_id)
+                worker_id = command.get("worker_id", "")
+                detail = command.get("detail") or f"job={job_id}"
+                size = command.get("size", 0)
+                self.dedup.sync_unfinished_claims(
+                    [(job_id, key)],
+                    attempt_lookup=lambda _: attempt,
+                )
+                self.dedup.complete(
+                    key,
+                    worker_id,
+                    detail,
+                    size,
+                    job_id=job_id,
+                    attempt=attempt,
+                )
+            elif key:
+                self.dedup.fail(key, job_id=job_id)
+            else:
+                self.dedup.fail_job(job_id)
+
+        self.store.remove(job_id)
+        self._forget_job(job_id)
 
     def _forget_job(self, job_id):
         task_ids = [
@@ -196,6 +239,15 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
     def unfinished_claims(self):
         return list(self.dedup_keys.items())
+
+    def sync_dedup(self):
+        """Restore unfinished dedup claims from committed job metadata."""
+        if self.dedup is None:
+            return
+        self.dedup.sync_unfinished_claims(
+            self.unfinished_claims(),
+            attempt_lookup=self.current_attempt,
+        )
 
     def _wait_for_commit(self, index):
         """Wait until log entry `index` is committed (a majority has a copy).
@@ -508,10 +560,14 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         if signal is None:
             self.store.fail(job_id)
+            if self.dedup is not None:
+                self.dedup.fail_job(job_id)
             return
 
         if not self.record_requeue(job_id, next_attempt):
             self.store.fail(job_id)
+            if self.dedup is not None:
+                self.dedup.fail_job(job_id)
             return
 
         event(
@@ -521,12 +577,15 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         signal.put(next_attempt)
 
-    def _give_up_job(self, job_id, attempts):
+    def _give_up_job(self, job_id, attempts, reason=""):
         self.event_log.info(
             f"job={job_id} gave up after {attempts} attempts"
         )
 
-        self.store.fail(job_id)
+        self.store.fail(job_id, reason=reason)
+
+        if self.dedup is not None:
+            self.dedup.fail_job(job_id)
 
     def _wait_for_outcome(self, job_id, signal, deadline):
         while True:
@@ -546,21 +605,51 @@ class Manager(farm_pb2_grpc.ManagerServicer):
             if self.store.wait_done(job_id, min(0.1, remaining)):
                 return "finished"
 
-    def _log_done(self, job_id):
+    def _log_done(
+        self,
+        job_id,
+        status=None,
+        dedup_key=None,
+        worker_id="",
+        detail="",
+        size=0,
+        attempt=None,
+    ):
         """Tell every manager this job is finished so they can forget it."""
-        if self.log is not None:
-            self.log.append(
-                self.election.term,
-                {"op": "JOB_DONE", "job_id": job_id}
-            )
+        if self.log is None or self.election is None:
+            return
+
+        command = {"op": "JOB_DONE", "job_id": job_id}
+
+        if status is not None:
+            command["status"] = status
+        if dedup_key:
+            command["dedup_key"] = dedup_key
+        if worker_id:
+            command["worker_id"] = worker_id
+        if detail:
+            command["detail"] = detail
+        if size:
+            command["size"] = size
+        if attempt is not None:
+            command["attempt"] = attempt
+
+        self.log.append(self.election.term, command)
 
     def _fail_reply(self, job_id, task_type, detail, dedup_key=None):
         self.store.fail(job_id)
         self.store.remove(job_id)
-        self._log_done(job_id)
 
-        if self.dedup is not None and dedup_key:
-            self.dedup.fail(dedup_key)
+        if self.dedup is not None:
+            if dedup_key:
+                self.dedup.fail(dedup_key, job_id=job_id)
+            else:
+                self.dedup.fail_job(job_id)
+
+        if self.log is not None:
+            self._log_done(job_id, status="FAILED", dedup_key=dedup_key)
+        else:
+            self._forget_job(job_id)
 
         self.event_log.info(
             f"job={job_id} FAILED: {detail}"
@@ -625,6 +714,12 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                     verdict=version_reason,
                 )
 
+        if self.log is not None:
+            self.apply_committed()
+        if self.dedup is not None:
+            self.sync_dedup()
+
+        job_id = "J-" + uuid.uuid4().hex[:8]
         dedup_key = None
 
         if self.dedup is not None:
@@ -639,26 +734,44 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 if request.version >= 1 else digest
             )
 
-            fresh, existing = self.dedup.claim(dedup_key)
+            fresh, existing = self.dedup.claim(
+                dedup_key,
+                job_id=job_id,
+                attempt=1,
+            )
 
-            if not fresh and existing.status == DONE:
+            if not fresh:
+                if existing.status == DONE:
+                    self.event_log.info(
+                        f"dedup hit: {request.filename} "
+                        f"already processed ({existing.detail})"
+                    )
+
+                    return farm_pb2.UploadReply(
+                        job_id="-",
+                        data=b"",
+                        task_type=task_type,
+                        detail=f"duplicate input: identical file already "
+                               f"processed ({existing.detail})",
+                        won=True,
+                    )
+
+                existing_job = existing.job_id or "-"
                 self.event_log.info(
-                    f"dedup hit: {request.filename} "
-                    f"already processed ({existing.detail})"
+                    f"dedup in-progress: {request.filename} "
+                    f"already running (job={existing_job} "
+                    f"attempt={existing.attempt})"
                 )
 
                 return farm_pb2.UploadReply(
-                    job_id="-",
+                    job_id=existing_job,
                     data=b"",
                     task_type=task_type,
                     detail=f"duplicate input: identical file already "
-                           f"processed ({existing.detail})",
-                    won=True,
+                           f"in progress (job={existing_job}, "
+                           f"attempt={existing.attempt})",
+                    won=False,
                 )
-
-        # a concurrent IN_PROGRESS duplicate still gets processed (v1 behaviour)
-
-        job_id = "J-" + uuid.uuid4().hex[:8]
 
         vers_line = (
             f" v{request.version} from {request.client_id}"
@@ -674,8 +787,12 @@ class Manager(farm_pb2_grpc.ManagerServicer):
         self.store.create(
             job_id,
             request.filename,
-            task_type
+            task_type,
+            dedup_key=dedup_key
         )
+
+        if dedup_key:
+            self.dedup_keys[job_id] = dedup_key
 
         if self.log is not None and not self._replicate(
             job_id,
@@ -790,16 +907,34 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 dedup_key=dedup_key
             )
 
+        worker_id = result.worker_id or ack.worker_id
+        done_detail = f"job={job_id}"
+        result_size = len(result.data)
+
         if self.dedup is not None and dedup_key:
             self.dedup.complete(
                 dedup_key,
-                ack.worker_id,
-                f"job={job_id}",
-                len(result.data)
+                worker_id,
+                done_detail,
+                result_size,
+                job_id=job_id,
+                attempt=attempt,
             )
 
         self.store.remove(job_id)
-        self._log_done(job_id)
+
+        if self.log is not None:
+            self._log_done(
+                job_id,
+                status=DONE,
+                dedup_key=dedup_key,
+                worker_id=worker_id,
+                detail=done_detail,
+                size=result_size,
+                attempt=attempt,
+            )
+        else:
+            self._forget_job(job_id)
 
         event(
             self.event_log, "H8",
@@ -883,6 +1018,37 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         return farm_pb2.WorkerList(workers=workers)
 
+    @staticmethod
+    def _is_failed_result(request):
+        return (request.detail or "").startswith("FAILED:")
+
+    def _handle_failed_result(self, request, attempt):
+        job_id = request.job_id
+        state = self.store.state(job_id)
+
+        if state is None or state in ("DONE", "FAILED", "SUPERSEDED"):
+            return False
+
+        if self.store.attempt(job_id) != attempt:
+            return False
+
+        max_attempts = (
+            self.leases.max_attempts
+            if self.leases is not None else config.MAX_ATTEMPTS
+        )
+
+        self.event_log.info(
+            f"worker={request.worker_id} failed job={job_id} "
+            f"attempt={attempt}/{max_attempts}: {request.detail}"
+        )
+
+        if attempt < max_attempts:
+            self._requeue_job(job_id, attempt + 1)
+        else:
+            self._give_up_job(job_id, attempt, reason=request.detail)
+
+        return True
+
     def ReportResult(self, request, context):
         if self.election is not None and self.election.state != LEADER:
             return self._forward_result(request)
@@ -930,6 +1096,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 f"clock result job={job_id} "
                 f"lamport={request.lamport} -> {self.clock.value}"
             )
+
+        if self._is_failed_result(request):
+            handled = self._handle_failed_result(request, attempt)
+            return farm_pb2.ReportAck(ok=handled)
 
         accepted = self.store.complete(
             job_id,
