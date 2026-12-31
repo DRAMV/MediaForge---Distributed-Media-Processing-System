@@ -577,12 +577,12 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         signal.put(next_attempt)
 
-    def _give_up_job(self, job_id, attempts):
+    def _give_up_job(self, job_id, attempts, reason=""):
         self.event_log.info(
             f"job={job_id} gave up after {attempts} attempts"
         )
 
-        self.store.fail(job_id)
+        self.store.fail(job_id, reason=reason)
 
         if self.dedup is not None:
             self.dedup.fail_job(job_id)
@@ -1018,6 +1018,37 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
         return farm_pb2.WorkerList(workers=workers)
 
+    @staticmethod
+    def _is_failed_result(request):
+        return (request.detail or "").startswith("FAILED:")
+
+    def _handle_failed_result(self, request, attempt):
+        job_id = request.job_id
+        state = self.store.state(job_id)
+
+        if state is None or state in ("DONE", "FAILED", "SUPERSEDED"):
+            return False
+
+        if self.store.attempt(job_id) != attempt:
+            return False
+
+        max_attempts = (
+            self.leases.max_attempts
+            if self.leases is not None else config.MAX_ATTEMPTS
+        )
+
+        self.event_log.info(
+            f"worker={request.worker_id} failed job={job_id} "
+            f"attempt={attempt}/{max_attempts}: {request.detail}"
+        )
+
+        if attempt < max_attempts:
+            self._requeue_job(job_id, attempt + 1)
+        else:
+            self._give_up_job(job_id, attempt, reason=request.detail)
+
+        return True
+
     def ReportResult(self, request, context):
         if self.election is not None and self.election.state != LEADER:
             return self._forward_result(request)
@@ -1065,6 +1096,10 @@ class Manager(farm_pb2_grpc.ManagerServicer):
                 f"clock result job={job_id} "
                 f"lamport={request.lamport} -> {self.clock.value}"
             )
+
+        if self._is_failed_result(request):
+            handled = self._handle_failed_result(request, attempt)
+            return farm_pb2.ReportAck(ok=handled)
 
         accepted = self.store.complete(
             job_id,
