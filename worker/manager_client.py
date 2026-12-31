@@ -3,7 +3,7 @@ import grpc
 from protos import farm_pb2, farm_pb2_grpc
 from common import config
 
-def report_result(manager_address, job_id, data, detail, lamport=0) :
+def report_result(manager_address, job_id, data, detail, lamport=0, attempt=0) :
 
     with grpc.insecure_channel(
         manager_address,
@@ -18,6 +18,7 @@ def report_result(manager_address, job_id, data, detail, lamport=0) :
                 detail=detail,
                 worker_id=config.WORKER_ID,
                 lamport=lamport,
+                attempt=attempt,
             ),
             timeout=config.WORKER_ACK_TIMEOUT,
         )

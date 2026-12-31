@@ -78,7 +78,8 @@ ENABLE_SKEW_WATCH = _bool("FARM_ENABLE_SKEW_WATCH", False)    # M1: warn when th
 SKEW_MAX_DRIFT = _float("FARM_SKEW_MAX_DRIFT", 2.0)           # M1: allowed drift in seconds before warning
 CLOCK_CONTROL_FILE = _str("FARM_CLOCK_CONTROL_FILE", "/tmp/farm_clock_offset")  # M1: file the skew demo writes; "" = off
 ENABLE_HEARTBEATS = _bool("FARM_ENABLE_HEARTBEATS", False)    # M3: worker pings
-HEARTBEAT_INTERVAL = _float("FARM_HEARTBEAT_INTERVAL", 5.0)   # M3: ping every N s
+HEARTBEAT_INTERVAL = _float("FARM_HEARTBEAT_INTERVAL", 5.0)  # M3: ping every N s
+HEARTBEAT_TARGETS = _list("FARM_HEARTBEAT_TARGETS", MANAGER_ADDRESS) or [MANAGER_ADDRESS]  # M3: every manager that gets this worker's pings
 DEAD_AFTER_SILENCE = _float("FARM_DEAD_AFTER_SILENCE", 15.0)  # M3: ALIVE -> DEAD after N s quiet
 ENABLE_LEASES = _bool("FARM_ENABLE_LEASES", False)            # M4: jobs expire and get requeued
 LEASE_SECONDS = _float("FARM_LEASE_SECONDS", 15.0)            # M4: lease duration
