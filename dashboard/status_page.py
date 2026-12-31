@@ -707,7 +707,21 @@ PAGE = """
 """
 
 
-def start_status_server(status, port, host="127.0.0.1"):
+DEFAULT_STATUS_HOST = "127.0.0.1"
+
+
+def resolve_status_host(host=None):
+    """Resolve bind host: explicit arg > FARM_STATUS_HOST > 127.0.0.1."""
+    if host is not None:
+        resolved = _optional_text(host)
+        if resolved is not None:
+            return resolved
+    return _optional_text(os.environ.get("FARM_STATUS_HOST")) or DEFAULT_STATUS_HOST
+
+
+def start_status_server(status, port, host=None):
+    bind_host = resolve_status_host(host)
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             if self.path == "/api/status":
@@ -730,7 +744,7 @@ def start_status_server(status, port, host="127.0.0.1"):
         def log_message(self, *args):
             pass
 
-    server = ThreadingHTTPServer((host, port), Handler)
+    server = ThreadingHTTPServer((bind_host, port), Handler)
 
     threading.Thread(
         target=server.serve_forever,
@@ -745,6 +759,11 @@ def main():
         description="MediaForge eventually consistent status dashboard"
     )
     parser.add_argument("--port", type=int, default=8081)
+    parser.add_argument(
+        "--host",
+        default=None,
+        help="bind host (default: FARM_STATUS_HOST or 127.0.0.1)",
+    )
     parser.add_argument(
         "--workers",
         nargs="+",
@@ -762,6 +781,7 @@ def main():
     )
 
     args = parser.parse_args()
+    bind_host = resolve_status_host(args.host)
     server = start_status_server(
         ClusterStatus(
             args.workers,
@@ -769,9 +789,11 @@ def main():
             manager_url=args.manager_status,
         ),
         args.port,
+        host=bind_host,
     )
 
-    print(f"Dashboard (eventually consistent): http://localhost:{args.port}")
+    display_host = "localhost" if bind_host in ("127.0.0.1", "0.0.0.0") else bind_host
+    print(f"Dashboard (eventually consistent): http://{display_host}:{args.port}")
 
     try:
         threading.Event().wait()
