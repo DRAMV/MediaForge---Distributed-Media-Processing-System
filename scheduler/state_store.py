@@ -537,7 +537,28 @@ class JobStore:
             return True
         return False
 
-    # ---- task inspection helpers --------------------------------------------
+    # ---- job & task inspection helpers --------------------------------------
+
+    def job(self, job_id):
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return _snapshot_job(job_id, job)
+
+    def all_jobs(self):
+        """Return thread-safe copied snapshots of all tracked jobs."""
+        with self._lock:
+            return [
+                _snapshot_job(job_id, job)
+                for job_id, job in self._jobs.items()
+            ]
+
+    def all_tasks(self):
+        """Return thread-safe copied snapshots of all tracked tasks."""
+        with self._lock:
+            return [
+                _snapshot_task(task)
+                for task in self._tasks.values()
+            ]
 
     def task_state(self, task_id):
         with self._lock:

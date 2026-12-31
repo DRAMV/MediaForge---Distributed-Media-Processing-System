@@ -45,6 +45,8 @@ WORKER_PORT = _int("FARM_WORKER_PORT", 50052)
 
 WORKER_CONCURRENCY = _int("FARM_WORKER_CONCURRENCY", 4)
 STATUS_PORT = _int("FARM_STATUS_PORT", 8080)
+MANAGER_STATUS_PORT = _int("FARM_MANAGER_STATUS_PORT", 8082)  # M4: manager HTTP /api/status (0 = disabled)
+MANAGER_STATUS_HOST = _str("FARM_MANAGER_STATUS_HOST", "")    # M4: bind host ("" -> FARM_STATUS_HOST or 127.0.0.1)
 
 # Who am I? Docker gives each container a unique hostname automatically.
 # Local run with 2 workers on one PC: start them with FARM_WORKER_ID=worker-1 / worker-2.
@@ -85,6 +87,7 @@ ENABLE_LEASES = _bool("FARM_ENABLE_LEASES", False)            # M4: jobs expire 
 LEASE_SECONDS = _float("FARM_LEASE_SECONDS", 15.0)            # M4: lease duration
 MAX_ATTEMPTS = _int("FARM_MAX_ATTEMPTS", 3)                   # M3: stop requeueing after N tries, mark job failed
 ENABLE_DEDUP = _bool("FARM_ENABLE_DEDUP", False)              # M4: same job_id processed once
+PUBLISHER_URL = _str("FARM_PUBLISHER_URL", "")                # M4: mock publisher base URL ("" = disabled)
 ENABLE_SCHEDULES = _bool("FARM_ENABLE_SCHEDULES", False)      # M1: leader-only timer for scheduled jobs
 SCHEDULE_TICK = _float("FARM_SCHEDULE_TICK", 0.5)             # M1: how often the timer wakes (seconds)
 DEMO_SCHEDULE_IN = _float("FARM_DEMO_SCHEDULE_IN", 0.0)       # M1: demo hook - leader arms one schedule N s after taking over (0 = off)
