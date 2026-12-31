@@ -25,18 +25,32 @@ from scheduler.leases import LeaseTable
 from scheduler.dedup import Dedup, DONE
 from scheduler.versions import VersionTable
 from scheduler.scheduled_jobs import ScheduleTable
+from scheduler.status import ManagerStatus
+from dashboard.status_page import start_status_server
+from publisher.client import (
+    PublisherClient,
+    TaskPublisher,
+    extract_publish_metadata,
+)
 
 REPLICATION_TIMEOUT = 5.0   # seconds to wait for a majority to copy a job
 
 
 class Manager(farm_pb2_grpc.ManagerServicer):
-    def __init__(self, election=None, log=None, event_log=None):
+    def __init__(self, election=None, log=None, event_log=None, publisher=None):
         self.election = election
         self.log = log
         self.event_log = event_log or logging.getLogger("manager")
         self.applied = 0                      # log entries already applied
         self._apply_lock = threading.Lock()
         self.store = JobStore()
+        self._publish_lock = threading.Lock()
+        self._failed_publishes = {}
+        self._publish_retry_stop = threading.Event()
+        self._publish_retry_thread = None
+        self.publisher = self._build_publisher(publisher)
+        if self.publisher is not None:
+            self.store.set_on_task_done(self._on_task_done)
         self.scheduler = SchedulerCore(
             config.WORKER_ADDRESSES,
             is_dead=self._worker_is_dead
@@ -90,6 +104,136 @@ class Manager(farm_pb2_grpc.ManagerServicer):
 
             self.register_op("SCHEDULE", self._apply_schedule_op)
             self.register_op("FIRE_SCHEDULE", self._apply_schedule_op)
+
+    def _build_publisher(self, publisher=None):
+        if publisher is not None:
+            return publisher
+        url = (config.PUBLISHER_URL or "").strip()
+        if not url:
+            return None
+        return TaskPublisher(
+            client=PublisherClient(base_url=url),
+            is_leader=self._i_am_leader,
+        )
+
+    def _on_task_done(self, task, job=None):
+        if self.publisher is None:
+            return None
+        task_id = task.get("task_id") if isinstance(task, dict) else None
+        try:
+            response = self.publisher.on_task_done(task, job=job)
+        except Exception as exc:
+            if task_id:
+                video_id, version, title = extract_publish_metadata(task, job=job)
+                with self._publish_lock:
+                    self._failed_publishes[task_id] = {
+                        "video_id": video_id,
+                        "version": version,
+                        "title": title,
+                        "error": str(exc),
+                    }
+            self.event_log.warning(
+                f"publish failed for task={task_id}: {exc}"
+            )
+            return None
+        if response is not None and task_id:
+            with self._publish_lock:
+                self._failed_publishes.pop(task_id, None)
+        return response
+
+    def retry_publish(self, task_id):
+        """Retry publishing a committed publish task using its idempotency key.
+
+        Works even after JOB_DONE removes the job/task from JobStore by using
+        the preserved publish metadata saved when the initial publish failed.
+        """
+        if self.publisher is None or not self._i_am_leader():
+            return None
+
+        with self._publish_lock:
+            saved = dict(self._failed_publishes[task_id]) if task_id in self._failed_publishes else None
+
+        task = self.store.task(task_id)
+        if task is None and saved is None:
+            return None
+
+        try:
+            if task is not None:
+                response = self.publisher.publish_task(self.store, task_id)
+            else:
+                response = self.publisher.client.publish(
+                    saved["video_id"],
+                    saved["version"],
+                    title=saved["title"],
+                )
+        except Exception as exc:
+            with self._publish_lock:
+                if task_id in self._failed_publishes:
+                    self._failed_publishes[task_id]["error"] = str(exc)
+                elif task is not None:
+                    video_id, version, title = extract_publish_metadata(task)
+                    self._failed_publishes[task_id] = {
+                        "video_id": video_id,
+                        "version": version,
+                        "title": title,
+                        "error": str(exc),
+                    }
+            self.event_log.warning(
+                f"publish retry failed for task={task_id}: {exc}"
+            )
+            return None
+
+        with self._publish_lock:
+            self._failed_publishes.pop(task_id, None)
+        return response
+
+    def retry_pending_publishes(self):
+        """Attempt to retry all failed publishes while this manager is leader."""
+        if self.publisher is None or not self._i_am_leader():
+            return 0
+
+        with self._publish_lock:
+            pending = list(self._failed_publishes.keys())
+
+        succeeded = 0
+        for task_id in pending:
+            if not self._i_am_leader():
+                break
+            if self.retry_publish(task_id) is not None:
+                succeeded += 1
+        return succeeded
+
+    def start_publish_retries(self, interval=2.0):
+        """Start background retry loop for failed publishes (leader-only)."""
+        if self.publisher is None:
+            return None
+        if (
+            self._publish_retry_thread is not None
+            and self._publish_retry_thread.is_alive()
+        ):
+            return self._publish_retry_thread
+
+        self._publish_retry_stop.clear()
+
+        def _loop():
+            while not self._publish_retry_stop.wait(interval):
+                try:
+                    self.retry_pending_publishes()
+                except Exception:
+                    self.event_log.exception("publish retry loop failed")
+
+        self._publish_retry_thread = threading.Thread(
+            target=_loop,
+            daemon=True,
+        )
+        self._publish_retry_thread.start()
+        return self._publish_retry_thread
+
+    def stop_publish_retries(self):
+        self._publish_retry_stop.set()
+        if self._publish_retry_thread is not None:
+            self._publish_retry_thread.join(timeout=2.0)
+            self._publish_retry_thread = None
 
     def _worker_is_dead(self, address):
         """True when the heartbeat monitor says the worker at this address is DEAD."""
@@ -1192,13 +1336,52 @@ class RaftService(farm_pb2_grpc.RaftServicer):
 class GrpcTransport:
     """Lets ElectionNode phone the other managers. None = no answer."""
 
-    def __init__(self, rpc_timeout=0.5, log=None):
+    def __init__(self, rpc_timeout=0.5, log=None, clock=None):
         self.rpc_timeout = rpc_timeout
         self.log = log
+        self._clock = time.monotonic if clock is None else clock
         self._stubs = {}
         self._lock = threading.Lock()
         self._next_index = {}          # peer -> next log entry to send it
         self._leader_term = None
+        self._observed_term = None
+        self._peer_observations = {}   # peer -> {"reachable", "observed_at", "term"}
+
+    def _record_peer_reachability(self, peer, reachable, term=None):
+        with self._lock:
+            if (
+                term is not None
+                and self._observed_term is not None
+                and term != self._observed_term
+            ):
+                self._peer_observations = {}
+            if term is not None:
+                self._observed_term = term
+            self._peer_observations[peer] = {
+                "reachable": bool(reachable),
+                "observed_at": self._clock(),
+                "term": term,
+            }
+
+    def clear_peer_reachability(self):
+        with self._lock:
+            self._peer_observations = {}
+
+    def peer_reachability(self, term=None, max_age=None):
+        with self._lock:
+            now = self._clock()
+            result = {}
+            for peer, obs in self._peer_observations.items():
+                if (
+                    term is not None
+                    and obs["term"] is not None
+                    and obs["term"] != term
+                ):
+                    continue
+                if max_age is not None and (now - obs["observed_at"]) > max_age:
+                    continue
+                result[peer] = obs["reachable"]
+            return result
 
     def _stub(self, address):
         with self._lock:
@@ -1223,9 +1406,11 @@ class GrpcTransport:
                 timeout=self.rpc_timeout,
             )
 
+            self._record_peer_reachability(peer, True, term=term)
             return reply.term, reply.vote_granted
 
         except grpc.RpcError:
+            self._record_peer_reachability(peer, False, term=term)
             return None
 
     def _build_append(self, peer, term, leader_id):
@@ -1239,6 +1424,8 @@ class GrpcTransport:
             if term != self._leader_term:        # new term: start over
                 self._leader_term = term
                 self._next_index = {}
+                self._observed_term = term
+                self._peer_observations = {}
 
             next_index = self._next_index.get(
                 peer,
@@ -1276,7 +1463,10 @@ class GrpcTransport:
                 timeout=self.rpc_timeout
             )
 
+            self._record_peer_reachability(peer, True, term=term)
+
         except grpc.RpcError:
+            self._record_peer_reachability(peer, False, term=term)
             return None
 
         if self.log is not None and reply.term <= term:
@@ -1389,11 +1579,33 @@ def serve():
     if manager.schedules is not None:
         manager.schedules.start()
 
+    if manager.publisher is not None:
+        manager.start_publish_retries()
+
+    status_server = None
+    if config.MANAGER_STATUS_PORT > 0:
+        status_host = config.MANAGER_STATUS_HOST or None
+        status_server = start_status_server(
+            ManagerStatus(manager),
+            config.MANAGER_STATUS_PORT,
+            host=status_host,
+        )
+        event_log.info(
+            f"status listening on http://{status_server.server_address[0]}:"
+            f"{status_server.server_address[1]}/api/status"
+        )
+
     try:
         server.wait_for_termination()
 
     except KeyboardInterrupt:
         event_log.info("received interrupt signal")
+
+        if status_server is not None:
+            status_server.shutdown()
+            status_server.server_close()
+
+        manager.stop_publish_retries()
 
         manager.monitor.stop()
 
