@@ -482,3 +482,8 @@ is 300 seconds to accommodate longer media-processing tasks.
 
 Repeated fault experiments should use distinct input content
 or appropriate new versions to avoid deduplication hits.
+
+
+docker compose -f docker-compose.yml --profile ha up -d --build \
+  publisher manager-1 manager-2 manager-3 manager-4 manager-5 \
+  ha-worker-1 ha-worker-2 ha-worker-3

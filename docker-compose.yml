@@ -35,10 +35,16 @@ x-ha-env: &ha-env
   FARM_ENABLE_DEDUP: "1"
   FARM_LEASE_SECONDS: "300"
   FARM_MAX_ATTEMPTS: "3"
+  FARM_PUBLISHER_URL: "http://publisher:8090"
   FARM_PEERS: manager-1:50051,manager-2:50051,manager-3:50051,manager-4:50051,manager-5:50051
   FARM_WORKERS: ha-worker-1:50052,ha-worker-2:50052,ha-worker-3:50052
   # first subtitle/moderation job loads a model; 30s default is too short
   FARM_JOB_RESULT_TIMEOUT: "300"
+
+x-ha-worker-env: &ha-worker-env
+  FARM_MANAGER_ADDRESS: manager-1:50051
+  FARM_ENABLE_HEARTBEATS: "1"
+  FARM_HEARTBEAT_TARGETS: manager-1:50051,manager-2:50051,manager-3:50051,manager-4:50051,manager-5:50051
 
 services:
   manager:
@@ -46,6 +52,7 @@ services:
     command: python -m scheduler.node
     environment:
       FARM_WORKERS: worker-1:50052,worker-2:50052
+      FARM_PUBLISHER_URL: "http://publisher:8090"
       FARM_JOB_RESULT_TIMEOUT: "300"   # first subtitle/moderation job loads a model
     ports:
       - "50051:50051"
