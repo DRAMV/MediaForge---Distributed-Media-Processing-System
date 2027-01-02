@@ -9,6 +9,7 @@ from worker.processor import process_job, TASKS
 from worker.manager_client import report_result
 from worker.heartbeat_sender import HeartbeatSender
 from worker.fault_injection import CrashInjector
+from common.job_result import failure_detail
 
 from common import config
 from common.clock import LamportClock
@@ -73,7 +74,7 @@ class WorkerService(farm_pb2_grpc.WorkerServicer):
         except Exception as error:
             processing_failed = True
             data = b""
-            detail = f"FAILED: {type(error).__name__}: {error}"
+            detail = failure_detail(error)
 
         finally:
             self.injector.disarm(crash_timer)
