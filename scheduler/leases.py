@@ -54,6 +54,19 @@ class LeaseTable:
             del self._leases[job_id]
             return True
 
+    def fail(self, job_id, worker_id, attempt=None):
+        """The holder says this attempt failed: end the lease now, then retry or give up.
+        True only if worker_id still holds the live lease (and attempt matches)."""
+        with self._lock:
+            lease = self._leases.get(job_id)
+            if lease is None or lease.worker_id != worker_id:
+                return False
+            if attempt is not None and lease.attempt != attempt:
+                return False
+            del self._leases[job_id]
+        self._handle_ended([(job_id, worker_id)])   # hooks run outside the lock, as in check()
+        return True
+
     def forget(self, job_id):
         with self._lock:
             self._leases.pop(job_id, None)
